@@ -325,6 +325,7 @@ dialog h3{margin:0 0 12px;font-size:18px}
     <div class="pane" data-pane="sec" hidden>
       <div class="slots" id="secSlots"></div>
       <div class="info" id="secInfo"></div>
+      <label class="chk"><input id="cSpineFit" type="checkbox"> Ancho del lomo según su imagen (no se aprieta)</label>
       <label class="chk"><input id="cGuides" type="checkbox" checked> Guías Contraportada · Lomo · Portada</label>
       <div class="btns"><button id="bCompose" class="primary">🧩 Componer cubierta por secciones</button></div>
     </div>
@@ -436,7 +437,7 @@ const SEC_NAME = { back: 'Contraportada', spine: 'Lomo', front: 'Portada' };
 const SEC_TAG = { back: 'Cp', spine: 'Lo', front: 'Po' };
 
 /** Configuración persistente (localStorage). */
-const CFG_DEF = { detector: 'akaze', work: 1200, maxMP: 24, fmt: 'png', jpgQ: 0.98, dir: 'down', interval: 1.2, hq: false, ghost: true, grid: true, blend: 'auto' };
+const CFG_DEF = { detector: 'akaze', work: 1200, maxMP: 24, fmt: 'png', jpgQ: 0.98, dir: 'down', interval: 1.2, hq: false, ghost: true, grid: true, blend: 'auto', spineFit: true };
 const cfg = Object.assign({}, CFG_DEF);
 try { Object.assign(cfg, JSON.parse(localStorage.getItem('bookthis.cfg') || '{}')); } catch (e) {}
 const saveCfg = () => { try { localStorage.setItem('bookthis.cfg', JSON.stringify(cfg)); } catch (e) {} };
@@ -1567,10 +1568,26 @@ function renderSlots() {
   }
   const any = SEC_KEYS.some(k => S.slots[k] && capById(S.slots[k].capId));
   $('#bCompose').disabled = !any;
-  const P = calcPx(S.dims);
+  const D = composeDims(), P = calcPx(D), f = unitMM();
+  const spTxt = cfg.spineFit && spineFromImage() ? ` · lomo <b>${fmtNum(D.spine / f, 2)} ${S.unit}</b> según su imagen` : ` · lomo ${fmtNum(D.spine / f, 2)} ${S.unit}`;
+  $('#cSpineFit').checked = cfg.spineFit;
   $('#secInfo').innerHTML = (any ? 'Toca una zona para cambiar la imagen o ajustar sus 4 esquinas (recorte y perspectiva). ' : 'Asigna a cada zona una captura, una foto de galería o una imagen por URL. ') +
-    `Lienzo: <b>${P.W}×${P.H} px</b> (medidas de la pestaña Enderezar)` +
+    `Lienzo: <b>${P.W}×${P.H} px</b>` + spTxt +
     (S.rectified && !S.blank && S.px && S.px.W === P.W && S.px.H === P.H ? ' · se compondrá sobre el escaneo actual.' : ' · se compondrá sobre un lienzo blanco.');
+}
+/** Ancho del lomo (mm) deducido de la proporción de su imagen (o de sus 4 esquinas) y el alto del libro.
+    Así el lomo nunca se comprime: si la imagen es más ancha que el grosor medido, el lomo crece. */
+function spineFromImage() {
+  const sl = S.slots.spine, cap = sl && capById(sl.capId); if (!cap) return null;
+  const [w, h] = sl.quad ? quadSize(sl.quad) : [cap.w, cap.h];   // ancho = borde superior (respeta el giro)
+  if (!w || !h) return null;
+  return clamp(Math.round(S.dims.h * w / h * 10) / 10, 1, S.dims.w); // nunca más ancho que una tapa
+}
+/** Medidas efectivas para componer: las del formulario, con el lomo ajustado si está activado. */
+function composeDims() {
+  const d = Object.assign({}, S.dims);
+  if (cfg.spineFit) { const sp = spineFromImage(); if (sp) d.spine = sp; }
+  return d;
 }
 function openSlot(key) {
   S.slotKey = key; $('#slotT').textContent = SEC_NAME[key];
@@ -1598,7 +1615,7 @@ async function editSlot(key) {
 }
 function updateSeInfo() {
   if (!S.secEdit) return;
-  const P = calcPx(S.dims), r = secRects(P)[S.secEdit], e = effDpi(S.seQuad.map(p => [p[0] / S.seScale, p[1] / S.seScale]), r.w, r.h);
+  const P = calcPx(composeDims()), r = secRects(P)[S.secEdit], e = effDpi(S.seQuad.map(p => [p[0] / S.seScale, p[1] / S.seScale]), r.w, r.h);
   $('#sTitle').textContent = 'Esquinas · ' + SEC_NAME[S.secEdit];
   $('#seInfo').innerHTML = `Arrastra los puntos 1-2-3-4 a las esquinas de la <b>${SEC_NAME[S.secEdit].toLowerCase()}</b> (borde verde = arriba). ` +
     (e < DPI * 0.95 ? `<span class="bad">≈${e} DPI reales: se ampliará.</span>` : `≈${e} DPI reales ✓`);
@@ -1659,7 +1676,13 @@ async function placeSlot(key, canAlign) {
 }
 async function composeSections() {
   if (!S.cvReady) { toast('El motor de visión aún se está cargando…'); return; }
-  readDims(); const P = calcPx(S.dims);
+  readDims();
+  const D = composeDims(), spineChanged = Math.abs(D.spine - S.dims.spine) >= 0.1;
+  if (spineChanged) { // guarda el nuevo grosor para que Enderezar, guías y exportación coincidan
+    S.dims.spine = D.spine; fillDims();
+    try { localStorage.setItem('bookthis.dims.mm', JSON.stringify(S.dims)); } catch (e) {}
+  }
+  const P = calcPx(S.dims);
   const keys = SEC_KEYS.filter(k => S.slots[k] && capById(S.slots[k].capId)); if (!keys.length) return;
   const R = $('#resC');
   const onScan = S.rectified && !S.blank && S.px && S.px.W === P.W && S.px.H === P.H; // reutilizar escaneo enderezado
@@ -1674,6 +1697,7 @@ async function composeSections() {
     const minEff = effs.length ? Math.min(...effs) : null;
     Object.assign(S, { hasResult: true, blank: false, rectified: true, maskFull: null, crop: null, lowRes: minEff && minEff < DPI * 0.95 ? minEff : S.lowRes });
     busy(false); layoutStage(); renderSlots();
+    if (spineChanged) msgs.unshift('Lomo ajustado a ' + fmtNum(S.dims.spine / unitMM(), 2) + ' ' + S.unit);
     toast(msgs.join(' · ') + (minEff && minEff < DPI * 0.95 ? ' · ⚠ ≈' + minEff + ' DPI reales (ampliada)' : ''), 5200, !!(minEff && minEff < DPI * 0.95));
   } catch (e) { busy(false); layoutStage(); toast('Error al componer: ' + errMsg(e), 4500, true); }
 }
@@ -1925,6 +1949,7 @@ $('#bPatch').onclick = applyPatch;
 /* Secciones */
 $('#cGuides').onchange = drawOverlay;
 $('#bCompose').onclick = composeSections;
+$('#cSpineFit').onchange = e => { cfg.spineFit = e.target.checked; saveCfg(); renderSlots(); };
 $('#slotImp').onclick = () => { $('#dSlot').close(); openImport(S.slotKey); };
 $('#slotEdit').onclick = () => { $('#dSlot').close(); editSlot(S.slotKey); };
 $('#slotAuto').onclick = () => { if (S.slots[S.slotKey]) S.slots[S.slotKey].quad = null; $('#dSlot').close(); renderSlots(); toast('Modo automático para ' + SEC_NAME[S.slotKey]); };
