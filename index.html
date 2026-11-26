@@ -1,0 +1,1901 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+<meta name="theme-color" content="#0e0e10">
+<meta name="mobile-web-app-capable" content="yes">
+<title>Book this</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" type="image/png" href="icon-192.png">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<!--
+  ============================================================================
+  BOOK THIS · Escáner de cubiertas de libro para imprenta (300 DPI)
+  ----------------------------------------------------------------------------
+  Contraportada + Lomo + Portada (sin solapas) → una única imagen plana.
+
+  · Un solo archivo: HTML + CSS + JS. Única dependencia: OpenCV.js (CDN oficial
+    docs.opencv.org; espejo jsDelivr como respaldo).
+  · Requiere HTTPS (o localhost) para acceder a la cámara.
+  · Optimizado para Samsung Galaxy Z Flip 6 desplegado (22:9, uso con una mano):
+    visor maximizado y todos los controles principales en el tercio inferior.
+
+  Índice del script:
+    0. Utilidades, configuración y estado
+    1. Carga asíncrona de OpenCV.js con progreso
+    2. Cámara WebRTC (trasera principal, 4K, linterna, bloqueo AE/AF)
+    3. Captura (manual / barrido guiado / pasada extra) y gestor de capturas
+    4. Motor de unión en dos fases (homografías en baja → render en alta)
+    5. Hoja de edición: visor con zoom, capas, interacción táctil
+    6. Medidas físicas + enderezado a 300 DPI (Lanczos4)
+    7. Limpieza de etiquetas (pasada extra alineada + feather / seamlessClone)
+    8. Ensamblaje por secciones (4 esquinas por zona)
+    9. Recorte final
+   10. Importación (galería y URL con gestión de CORS)
+   11. Exportación con metadatos 300 DPI (pHYs / JFIF a nivel de bytes)
+   12. Ajustes, eventos y arranque
+  ============================================================================
+-->
+<style>
+:root{
+  --bg:#0e0e10;--panel:#18181c;--panel2:#222228;--line:#2c2c34;--txt:#f4f1ea;--mut:#9d99a6;
+  --acc:#ffb547;--acc-ink:#1d1405;--acc2:#ff7a59;--blue:#7aa2ff;--ok:#3ddc97;--bad:#ff4d6d;
+  --sat:env(safe-area-inset-top,0px);--sab:env(safe-area-inset-bottom,0px);
+}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--txt);
+  font:15px/1.35 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;overscroll-behavior:none;
+  -webkit-user-select:none;user-select:none;touch-action:manipulation}
+button{font:inherit;color:inherit;cursor:pointer}
+button:disabled{opacity:.38;cursor:default}
+input,select{font:inherit}
+[hidden]{display:none!important}
+
+/* ---------- Estructura principal (pantalla 22:9) ---------- */
+#app{display:flex;flex-direction:column;height:100dvh;padding-top:var(--sat)}
+header{height:52px;flex:0 0 auto;display:flex;align-items:center;gap:8px;padding:0 12px}
+.brand{display:flex;align-items:center;gap:8px;font-weight:800;letter-spacing:-.02em;font-size:19px;flex:1;min-width:0}
+.brand svg{width:26px;height:26px;flex:0 0 auto}
+.brand b{white-space:nowrap}
+.count{display:flex;align-items:baseline;gap:4px;padding:4px 10px;border-radius:999px;background:var(--panel);border:1px solid var(--line)}
+.count b{font-size:16px}
+.count small{color:var(--mut);font-size:11px}
+.chip{height:32px;padding:0 12px;border-radius:999px;border:1px solid var(--line);background:var(--panel);font-size:13px;font-weight:600;white-space:nowrap}
+.chip.acc{background:var(--acc);color:var(--acc-ink);border-color:var(--acc)}
+.chip.patch{background:var(--acc2);color:#230b04;border-color:var(--acc2)}
+.pill{font-size:11px;color:var(--mut);padding:3px 8px;border-radius:999px;border:1px dashed var(--line);white-space:nowrap}
+
+/* Tira superior de miniaturas */
+#strip{flex:0 0 auto;height:72px;display:flex;gap:8px;overflow-x:auto;padding:6px 12px;scrollbar-width:none;align-items:center}
+#strip::-webkit-scrollbar{display:none}
+#stripEmpty{color:var(--mut);font-size:12.5px;padding-left:2px}
+.th{position:relative;flex:0 0 auto;width:52px;height:60px;border-radius:10px;overflow:hidden;border:2px solid var(--line);background:#000}
+.th.patch{border-color:var(--acc2)}
+.th.sec{border-color:var(--blue)}
+.th img{width:100%;height:100%;object-fit:cover;display:block}
+.th .x{position:absolute;top:0;right:0;width:24px;height:24px;border:0;border-radius:0 0 0 9px;background:rgba(0,0,0,.72);color:#fff;font-size:16px;line-height:1;padding:0}
+.th .bd{position:absolute;left:0;bottom:0;font-size:10px;font-weight:700;background:rgba(0,0,0,.72);padding:2px 5px;border-radius:0 7px 0 0;border:0;color:#fff}
+
+/* Visor de cámara */
+#viewer{position:relative;flex:1 1 auto;min-height:0;margin:0 8px;border-radius:18px;overflow:hidden;background:#000}
+#video{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+#ghost{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+#grid{position:absolute;inset:0;pointer-events:none;
+  background-image:linear-gradient(to right,rgba(255,255,255,.2) 1px,transparent 1px),linear-gradient(to bottom,rgba(255,255,255,.2) 1px,transparent 1px);
+  background-size:33.333% 33.333%;background-position:-1px -1px}
+#banner{position:absolute;left:10px;right:10px;top:10px;padding:8px 12px;border-radius:12px;background:rgba(14,14,16,.78);backdrop-filter:blur(6px);font-size:13px;text-align:center}
+#banner.patch{background:rgba(255,122,89,.92);color:#230b04;font-weight:600}
+#sweepInd{position:absolute;right:12px;bottom:12px;display:flex;align-items:center;gap:6px;padding:6px 10px;border-radius:999px;background:rgba(0,0,0,.6);font-size:12px}
+#sweepInd i{width:10px;height:10px;border-radius:50%;background:var(--bad);animation:pulse 1.2s infinite}
+@keyframes pulse{50%{opacity:.25}}
+#camMsg{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;text-align:center;padding:24px;color:var(--mut);font-size:14px}
+#flash{position:absolute;inset:0;background:#fff;opacity:0;pointer-events:none;transition:opacity .25s}
+#flash.on{opacity:.55;transition:none}
+#resLbl{position:absolute;left:12px;bottom:12px;font-size:11px;color:#ddd;background:rgba(0,0,0,.5);padding:3px 8px;border-radius:999px}
+
+/* Barra inferior (zona del pulgar) */
+#dock{flex:0 0 auto;padding:10px 12px calc(12px + var(--sab));display:flex;flex-direction:column;gap:12px}
+.tools{display:grid;grid-template-columns:repeat(5,1fr);gap:6px}
+.tool{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;min-height:54px;border-radius:14px;background:var(--panel);border:1px solid var(--line);font-size:19px;padding:6px 0}
+.tool span{font-size:10.5px;color:var(--mut);font-weight:600}
+.tool.on{background:var(--acc);border-color:var(--acc);color:var(--acc-ink)}
+.tool.on span{color:var(--acc-ink)}
+.mainrow{display:grid;grid-template-columns:1fr auto 1fr;align-items:center;gap:14px}
+.side{height:58px;border-radius:18px;border:1px solid var(--line);background:var(--panel);font-weight:700;font-size:14px;display:flex;flex-direction:column;align-items:center;justify-content:center;line-height:1.1}
+.side small{font-weight:500;color:var(--mut);font-size:10.5px;margin-top:2px}
+.side.primary{background:var(--acc);border-color:var(--acc);color:var(--acc-ink)}
+.side.primary small{color:#5a3d0b}
+.side.patch{background:var(--acc2);border-color:var(--acc2);color:#230b04}
+.side.patch small{color:#5b2010}
+#shutter{width:84px;height:84px;border-radius:50%;border:5px solid #fff;background:transparent;padding:6px}
+#shutter span{display:block;width:100%;height:100%;border-radius:50%;background:#fff;transition:transform .15s,border-radius .2s,background .2s}
+#shutter.sweep span{background:var(--acc)}
+#shutter.patch span{background:var(--acc2)}
+#shutter.rec span{border-radius:14px;transform:scale(.58);background:var(--bad)}
+#shutter:active span{transform:scale(.9)}
+#shutter.rec:active span{transform:scale(.5)}
+
+/* ---------- Splash / proceso / avisos ---------- */
+#splash,#busy{position:fixed;inset:0;z-index:50;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;background:var(--bg);padding:32px;text-align:center}
+#busy{background:rgba(10,10,12,.86);backdrop-filter:blur(4px);z-index:60}
+#splash svg{width:72px;height:72px}
+#splash h1{margin:0;font-size:32px;letter-spacing:-.03em}
+.bar{width:min(280px,80vw);height:6px;border-radius:9px;background:var(--panel2);overflow:hidden}
+.bar i{display:block;height:100%;width:0;background:linear-gradient(90deg,var(--acc),var(--acc2));transition:width .2s}
+#splS,#busyS{color:var(--mut);font-size:12.5px;max-width:300px}
+.btnL{height:52px;padding:0 22px;border-radius:16px;border:0;background:var(--acc);color:var(--acc-ink);font-weight:700}
+.spin{width:38px;height:38px;border-radius:50%;border:4px solid var(--panel2);border-top-color:var(--acc);animation:sp .9s linear infinite}
+@keyframes sp{to{transform:rotate(360deg)}}
+#toast{position:fixed;left:50%;bottom:calc(150px + var(--sab));transform:translateX(-50%) translateY(20px);opacity:0;z-index:80;
+  background:#f4f1ea;color:#121214;padding:10px 16px;border-radius:14px;font-size:13.5px;font-weight:600;max-width:90vw;text-align:center;
+  transition:.25s;pointer-events:none;box-shadow:0 8px 28px rgba(0,0,0,.4)}
+#toast.on{opacity:1;transform:translateX(-50%) translateY(0)}
+#toast.err{background:var(--bad);color:#fff}
+
+/* ---------- Hoja de edición del resultado ---------- */
+#sheet{position:fixed;inset:0;z-index:30;background:var(--bg);display:flex;flex-direction:column;padding-top:var(--sat)}
+.sbar{height:52px;display:flex;align-items:center;gap:8px;padding:0 10px;flex:0 0 auto}
+.sbar b{flex:1;text-align:center;font-size:15.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sbar button{height:38px;min-width:44px;padding:0 12px;border-radius:12px;border:1px solid var(--line);background:var(--panel);font-weight:600}
+#stageWrap{position:relative;flex:1 1 auto;min-height:0;overflow:auto;margin:0 8px;border-radius:14px;
+  background:repeating-conic-gradient(#1b1b20 0 25%,#141418 0 50%) 0 0/20px 20px;display:flex}
+#stage{position:relative;margin:auto;flex:0 0 auto}
+#stage canvas{position:absolute;left:0;top:0;display:block}
+#maskV{opacity:.5;pointer-events:none}
+#ov{touch-action:none}
+.zoom{position:absolute;right:16px;top:calc(var(--sat) + 62px);display:flex;gap:6px;z-index:2}
+.zoom button{height:36px;min-width:40px;border-radius:11px;border:1px solid var(--line);background:rgba(24,24,28,.9);font-weight:700}
+#panel{flex:0 0 auto;padding:10px 12px 0}
+.pane{display:flex;flex-direction:column;gap:8px}
+.row2s{display:grid;grid-template-columns:1.6fr 1fr;gap:6px}
+.fields{display:grid;grid-template-columns:repeat(4,1fr);gap:6px}
+.fields label,.row2s label{display:flex;flex-direction:column;gap:3px;font-size:10.5px;color:var(--mut);font-weight:600}
+.fields input,.row2s select,.pane select{width:100%;height:42px;border-radius:11px;border:1px solid var(--line);background:var(--panel);color:var(--txt);padding:0 8px;font-size:14.5px}
+.info{font-size:12px;color:var(--mut);min-height:16px;line-height:1.4}
+.info b{color:var(--txt)}
+.warn{color:var(--acc)}
+.bad{color:var(--bad);font-weight:700}
+.btns{display:flex;gap:6px;flex-wrap:wrap}
+.btns>button{flex:1 1 0;min-height:46px;border-radius:13px;border:1px solid var(--line);background:var(--panel);font-weight:600;font-size:13px;padding:0 6px;display:flex;align-items:center;justify-content:center;gap:5px}
+.btns>button.primary{background:var(--acc);border-color:var(--acc);color:var(--acc-ink)}
+.btns>button.seg.on{background:var(--txt);color:#111;border-color:var(--txt)}
+.brushrow{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--mut)}
+.brushrow input{flex:1;accent-color:var(--acc)}
+.brushrow select{width:auto;height:36px;flex:0 0 auto}
+.srcs{display:flex;gap:6px;overflow-x:auto;scrollbar-width:none;padding-bottom:2px}
+.srcs::-webkit-scrollbar{display:none}
+.srcs.wrap{flex-wrap:wrap;overflow:visible}
+.src{flex:0 0 auto;height:48px;min-width:48px;border-radius:11px;border:2px solid var(--line);background:var(--panel);padding:0;overflow:hidden;position:relative;font-size:11.5px;font-weight:700}
+.src img{width:44px;height:44px;object-fit:cover;display:block}
+.src.on{border-color:var(--acc)}
+.src em{position:absolute;left:0;bottom:0;font-style:normal;font-size:9.5px;background:rgba(0,0,0,.7);padding:1px 4px;border-radius:0 6px 0 0}
+.src.auto{padding:0 12px}
+.slots{display:grid;grid-template-columns:1fr .78fr 1fr;gap:6px}
+.slot{height:64px;border-radius:13px;border:1px solid var(--line);background:var(--panel);display:flex;align-items:center;gap:6px;padding:6px;text-align:left;overflow:hidden}
+.slot.set{border-color:var(--blue)}
+.slot img,.slot i{width:40px;height:50px;border-radius:7px;object-fit:cover;flex:0 0 auto;display:flex;align-items:center;justify-content:center;font-style:normal;background:var(--panel2);font-size:20px;color:var(--mut)}
+.slot span{display:flex;flex-direction:column;min-width:0}
+.slot b{font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.slot small{font-size:10.5px;color:var(--mut)}
+.chk{display:flex;align-items:center;gap:8px;font-size:13px}
+.chk input{width:20px;height:20px;accent-color:var(--acc)}
+.tabs{display:grid;grid-template-columns:repeat(5,1fr);gap:3px;padding:10px 10px calc(10px + var(--sab))}
+.tabs button{height:50px;border-radius:13px;border:0;background:transparent;color:var(--mut);font-weight:700;font-size:11.5px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;padding:0}
+.tabs button i{font-style:normal;font-size:18px}
+.tabs button.on{background:var(--panel2);color:var(--txt)}
+
+/* ---------- Diálogos ---------- */
+dialog{border:1px solid var(--line);border-radius:20px;background:var(--panel);color:var(--txt);padding:18px;width:min(380px,92vw);max-height:86dvh}
+dialog::backdrop{background:rgba(0,0,0,.6)}
+dialog h3{margin:0 0 12px;font-size:18px}
+.dl{display:flex;flex-direction:column;gap:10px}
+.dl label{display:flex;flex-direction:column;gap:4px;font-size:12px;color:var(--mut);font-weight:600}
+.dl select,.dl input[type=url]{height:46px;border-radius:12px;border:1px solid var(--line);background:var(--bg);color:var(--txt);padding:0 12px;font-size:15px;width:100%}
+.dl .row2{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.dl button{min-height:48px;border-radius:13px;border:1px solid var(--line);background:var(--panel2);font-weight:700}
+.dl button.primary{background:var(--acc);border-color:var(--acc);color:var(--acc-ink)}
+.or{text-align:center;color:var(--mut);font-size:12px}
+.err{background:rgba(255,77,109,.12);border:1px solid rgba(255,77,109,.5);border-radius:12px;padding:10px;font-size:12.5px;line-height:1.45;color:#ffd5dd;-webkit-user-select:text;user-select:text}
+.err a{color:var(--acc);font-weight:700;word-break:break-all}
+.dl .chk{color:var(--txt);font-weight:500;font-size:13.5px;flex-direction:row}
+</style>
+</head>
+<body>
+
+<!-- ======================= Splash: carga del motor ======================= -->
+<div id="splash">
+  <svg viewBox="0 0 64 64" aria-hidden="true"><rect x="6" y="10" width="52" height="44" rx="6" fill="#ffb547"/><rect x="29" y="10" width="6" height="44" fill="#ff7a59"/><path d="M14 22h10M14 28h8M40 22h10M40 28h7" stroke="#1d1405" stroke-width="3" stroke-linecap="round"/><path d="M6 46h52" stroke="#1d1405" stroke-opacity=".25" stroke-width="2"/></svg>
+  <h1>Book this</h1>
+  <p id="splT">Iniciando Book this...</p>
+  <div class="bar"><i id="splP"></i></div>
+  <small id="splS">Cargando motor de visión (OpenCV.js · WebAssembly)</small>
+  <button id="splGo" class="btnL" hidden>Empezar a capturar</button>
+</div>
+
+<!-- ============================ App: cámara ============================== -->
+<div id="app">
+  <header>
+    <div class="brand">
+      <svg viewBox="0 0 64 64" aria-hidden="true"><rect x="6" y="10" width="52" height="44" rx="6" fill="#ffb547"/><rect x="29" y="10" width="6" height="44" fill="#ff7a59"/><path d="M14 22h10M14 28h8M40 22h10M40 28h7" stroke="#1d1405" stroke-width="3" stroke-linecap="round"/></svg>
+      <b>Book this</b>
+    </div>
+    <span id="cvPill" class="pill">Motor 0%</span>
+    <div class="count" title="Capturas"><b id="count">0</b><small id="countSub">capt.</small></div>
+    <button id="modeChip" class="chip" title="Cambiar modo">Manual</button>
+  </header>
+
+  <div id="strip"><div id="stripEmpty">Las capturas e imágenes importadas aparecerán aquí</div></div>
+
+  <main id="viewer">
+    <video id="video" playsinline muted autoplay></video>
+    <canvas id="ghost"></canvas>
+    <div id="grid"></div>
+    <div id="banner"></div>
+    <div id="sweepInd" hidden><i></i><span>Barrido activo</span></div>
+    <div id="resLbl" hidden></div>
+    <div id="camMsg" hidden></div>
+    <div id="flash"></div>
+  </main>
+
+  <nav id="dock">
+    <div class="tools">
+      <button id="bTorch" class="tool" disabled>🔦<span>Linterna</span></button>
+      <button id="bLock" class="tool" disabled>🔒<span>AE/AF</span></button>
+      <button id="bImport" class="tool">🖼️<span>Importar</span></button>
+      <button id="bDir" class="tool">⬇️<span>Dirección</span></button>
+      <button id="bRes" class="tool">📄<span>Editar</span></button>
+    </div>
+    <div class="mainrow">
+      <button id="bMode" class="side">Manual<small>toca: Barrido</small></button>
+      <button id="shutter" aria-label="Capturar"><span></span></button>
+      <button id="bStitch" class="side primary">Unir<small>generar cubierta</small></button>
+    </div>
+  </nav>
+</div>
+
+<!-- ======================= Hoja de edición / resultado ===================== -->
+<section id="sheet" hidden>
+  <div class="sbar">
+    <button id="sBack">‹ Cámara</button>
+    <b id="sTitle">Resultado</b>
+    <button id="sUndo" disabled title="Deshacer">↶</button>
+    <button id="sCfg" title="Ajustes">⚙️</button>
+  </div>
+  <div class="zoom"><button data-z="-">−</button><button data-z="fit">⤢</button><button data-z="+">+</button></div>
+  <div id="stageWrap"><div id="stage">
+    <canvas id="resC"></canvas><canvas id="secC" hidden></canvas><canvas id="maskV"></canvas><canvas id="ov"></canvas>
+  </div></div>
+
+  <div id="panel">
+    <!-- Medidas + enderezado -->
+    <div class="pane" data-pane="rect">
+      <div class="row2s">
+        <label>Formato<select id="fPreset">
+          <option value="">Personalizado</option>
+          <option value="180,110">Bolsillo · 11×18 cm</option>
+          <option value="200,130">Rústica · 13×20 cm</option>
+          <option value="210,140">14×21 cm</option>
+          <option value="210,148">A5 · 14,8×21 cm</option>
+          <option value="230,150">15×23 cm</option>
+          <option value="235,155">15,5×23,5 cm</option>
+          <option value="240,170">17×24 cm</option>
+          <option value="250,176">B5 · 17,6×25 cm</option>
+          <option value="280,210">21×28 cm</option>
+          <option value="297,210">A4 · 21×29,7 cm</option>
+        </select></label>
+        <label>Unidad<select id="fUnit"><option value="cm">cm</option><option value="mm">mm</option></select></label>
+      </div>
+      <div class="fields">
+        <label>Alto (<span class="u">cm</span>)<input id="fH" type="number" step="0.1" min="1" inputmode="decimal"></label>
+        <label>Ancho tapa (<span class="u">cm</span>)<input id="fW" type="number" step="0.1" min="1" inputmode="decimal"></label>
+        <label>Lomo (<span class="u">cm</span>)<input id="fS" type="number" step="0.05" min="0" inputmode="decimal"></label>
+        <label>Sangrado (<span class="u">cm</span>)<input id="fB" type="number" step="0.05" min="0" inputmode="decimal"></label>
+      </div>
+      <div class="info" id="rectInfo"></div>
+      <div class="btns"><button id="bAuto">🔍 Detectar bordes</button><button id="bRect" class="primary">📐 Enderezar · 300 DPI</button></div>
+    </div>
+
+    <!-- Limpieza de etiquetas -->
+    <div class="pane" data-pane="clean" hidden>
+      <div class="btns"><button id="tPaint" class="seg">🖌️ Pincel</button><button id="tRect" class="seg">▭ Rectángulo</button><button id="tPan" class="seg">✋ Mover</button><button id="bClrMask">Borrar</button></div>
+      <div class="brushrow">Pincel <input id="brush" type="range" min="10" max="140" value="44"><span id="brushV">44</span>
+        <select id="blendSel" title="Método de fusión"><option value="auto">Fusión auto</option><option value="gauss">Gaussiana + color</option><option value="poisson">seamlessClone</option></select></div>
+      <div class="srcs" id="patchSrcs"></div>
+      <div class="btns"><button id="bExtra">📷 Pasada extra</button><button id="bPatchImp">🖼️ Galería / URL</button><button id="bInpaint">✨ Rellenar</button></div>
+      <div class="btns"><button id="bPatch" class="primary">🩹 Sustituir zona marcada con la fuente</button></div>
+    </div>
+
+    <!-- Ensamblaje por secciones -->
+    <div class="pane" data-pane="sec" hidden>
+      <div class="slots" id="secSlots"></div>
+      <div class="info" id="secInfo"></div>
+      <label class="chk"><input id="cGuides" type="checkbox" checked> Guías Contraportada · Lomo · Portada</label>
+      <div class="btns"><button id="bCompose" class="primary">🧩 Componer cubierta por secciones</button></div>
+    </div>
+
+    <!-- Editor de 4 esquinas de una sección -->
+    <div class="pane" data-pane="secedit" hidden>
+      <div class="info" id="seInfo"></div>
+      <div class="btns"><button id="seDetect">🔍 Detectar</button><button id="seFull">⬚ Toda</button><button id="seRot">⟳ Girar 90°</button></div>
+      <div class="btns"><button id="seCancel">Cancelar</button><button id="seOk" class="primary">✓ Guardar esquinas</button></div>
+    </div>
+
+    <!-- Recorte final -->
+    <div class="pane" data-pane="crop" hidden>
+      <div class="info" id="cropInfo"></div>
+      <div class="btns"><button id="crDetect">🔍 Bordes</button><button id="crCover">Cubierta</button><button id="crBleed">+ Sangrado</button><button id="crAll">Todo</button></div>
+      <div class="btns"><button id="crApply" class="primary">✂️ Recortar</button></div>
+    </div>
+
+    <!-- Exportación -->
+    <div class="pane" data-pane="exp" hidden>
+      <div class="info" id="expInfo"></div>
+      <div class="btns"><button class="seg" data-fmt="png">PNG sin pérdida</button><button class="seg" data-fmt="jpg">JPG</button>
+        <select id="jpgQ" style="flex:0 0 96px"><option value="0.98">Q 0,98</option><option value="0.99">Q 0,99</option><option value="1">Q 1,0</option></select></div>
+      <div class="btns"><button id="bDl" class="primary">⬇ Descargar</button><button id="bShare">↗ Compartir</button></div>
+    </div>
+  </div>
+
+  <div class="tabs">
+    <button data-tab="rect"><i>📐</i>Enderezar</button>
+    <button data-tab="clean"><i>🩹</i>Limpiar</button>
+    <button data-tab="sec"><i>📚</i>Secciones</button>
+    <button data-tab="crop"><i>✂️</i>Recorte</button>
+    <button data-tab="exp"><i>⬇</i>Exportar</button>
+  </div>
+</section>
+
+<!-- ============================ Diálogos ============================ -->
+<dialog id="dImport">
+  <h3>Importar imagen</h3>
+  <div class="dl">
+    <label>Usar como
+      <select id="impDest">
+        <option value="scan">Fragmento para unir</option>
+        <option value="patch">Parche (etiqueta / código / reflejo)</option>
+        <option value="back">Contraportada (sección)</option>
+        <option value="spine">Lomo (sección)</option>
+        <option value="front">Portada (sección)</option>
+      </select>
+    </label>
+    <button id="impGal" class="primary">Elegir de Galería / Fotos</button>
+    <div class="or">— o pega la URL directa de una imagen —</div>
+    <input id="impUrl" type="url" inputmode="url" placeholder="https://…/portada.jpg" autocomplete="off">
+    <button id="impUrlGo">Importar desde URL</button>
+    <div id="impErr" class="err" hidden></div>
+    <button id="impClose">Cerrar</button>
+  </div>
+</dialog>
+<input id="file" type="file" accept="image/*" multiple hidden>
+
+<dialog id="dSlot">
+  <h3 id="slotT">Sección</h3>
+  <div class="dl">
+    <div class="info">Elige una captura o imagen importada para esta zona:</div>
+    <div class="srcs wrap" id="slotList"></div>
+    <button id="slotImp">🖼️ Galería / 🔗 URL…</button>
+    <div class="row2"><button id="slotEdit">📐 Ajustar esquinas</button><button id="slotAuto">⚡ Automático</button></div>
+    <button id="slotClear">Quitar asignación</button>
+    <button id="slotClose" class="primary">Cerrar</button>
+  </div>
+</dialog>
+
+<dialog id="dCfg">
+  <h3>Ajustes</h3>
+  <div class="dl">
+    <div class="row2">
+      <label>Detector<select id="cDet"><option value="akaze">AKAZE (preciso)</option><option value="orb">ORB (rápido)</option></select></label>
+      <label>Resol. de cálculo<select id="cWork"><option value="900">900 px</option><option value="1200">1200 px</option><option value="1600">1600 px</option></select></label>
+    </div>
+    <div class="row2">
+      <label>Máx. panorámica<select id="cMax"><option value="12">12 MP</option><option value="24">24 MP</option><option value="40">40 MP</option></select></label>
+      <label>Intervalo barrido<select id="cInt"><option value="0.8">0,8 s</option><option value="1.2">1,2 s</option><option value="1.6">1,6 s</option><option value="2">2,0 s</option></select></label>
+    </div>
+    <label class="chk"><input id="cHq" type="checkbox"> Foto HQ en modo manual (ImageCapture)</label>
+    <label class="chk"><input id="cGhost" type="checkbox"> Franja de solape (~30%)</label>
+    <label class="chk"><input id="cGrid" type="checkbox"> Cuadrícula de alineación</label>
+    <button id="cfgClose" class="primary">Guardar</button>
+  </div>
+</dialog>
+
+<div id="busy" hidden><div class="spin"></div><b id="busyT">Procesando…</b><div class="bar"><i id="busyP"></i></div><small id="busyS"></small></div>
+<div id="toast"></div>
+
+<script>
+'use strict';
+
+/* =========================================================================
+   0) UTILIDADES, CONFIGURACIÓN Y ESTADO
+   ========================================================================= */
+const $ = s => document.querySelector(s);
+const $$ = s => [...document.querySelectorAll(s)];
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const frame = () => new Promise(r => requestAnimationFrame(() => setTimeout(r, 0))); // cede el hilo a la UI
+const clamp = (v, a, b) => v < a ? a : v > b ? b : v;
+const FILE_BASE = 'book-this-cubierta-300dpi';
+const DPI = 300;
+const PX_PER_MM = DPI / 25.4;            // píxeles = mm / 25.4 * 300
+const SEC_KEYS = ['back', 'spine', 'front'];
+const SEC_NAME = { back: 'Contraportada', spine: 'Lomo', front: 'Portada' };
+const SEC_TAG = { back: 'Cp', spine: 'Lo', front: 'Po' };
+
+/** Configuración persistente (localStorage). */
+const CFG_DEF = { detector: 'akaze', work: 1200, maxMP: 24, fmt: 'png', jpgQ: 0.98, dir: 'down', interval: 1.2, hq: false, ghost: true, grid: true, blend: 'auto' };
+const cfg = Object.assign({}, CFG_DEF);
+try { Object.assign(cfg, JSON.parse(localStorage.getItem('bookthis.cfg') || '{}')); } catch (e) {}
+const saveCfg = () => { try { localStorage.setItem('bookthis.cfg', JSON.stringify(cfg)); } catch (e) {} };
+
+/** Estado global de la aplicación. Medidas siempre en milímetros. */
+const S = {
+  caps: [], uid: 0, mode: 'manual',
+  stream: null, track: null, devId: null, torch: false, locked: false,
+  sweep: null, sharp: [], skips: 0, shooting: false, wake: null,
+  cvReady: false,
+  hasResult: false, blank: false, rectified: false, px: null, undo: [], lowRes: null,
+  dims: { h: 235, w: 155, spine: 20, bleed: 0 }, unit: 'cm',
+  view: 'result', tab: 'rect', quad: null, crop: null, drag: -1, cdrag: null,
+  tool: 'pan', brush: 44, zoom: 1, fit: 1, ovK: 1,
+  maskFull: null, painting: false, lastP: null, rectPrev: null, patchSel: 'auto', returnPatch: false,
+  slots: { back: null, spine: null, front: null }, slotKey: null, secEdit: null, seQuad: null, seScale: 1,
+};
+try { const d = JSON.parse(localStorage.getItem('bookthis.dims.mm') || 'null'); if (d) Object.assign(S.dims, d); S.unit = localStorage.getItem('bookthis.unit') || 'cm'; } catch (e) {}
+
+/* ---- Avisos y overlay de proceso ---- */
+let toastT;
+function toast(msg, ms = 2600, err = false) {
+  const t = $('#toast'); t.textContent = msg; t.classList.toggle('err', err); t.classList.add('on');
+  clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('on'), ms);
+}
+function busy(on, title, pct, sub) {
+  $('#busy').hidden = !on;
+  if (title != null) $('#busyT').textContent = title;
+  if (pct != null) $('#busyP').style.width = Math.round(clamp(pct, 0, 1) * 100) + '%';
+  $('#busyS').textContent = sub || '';
+}
+/* ---- Lienzos e imágenes ---- */
+function mk(w, h) { const c = document.createElement('canvas'); c.width = Math.max(1, Math.round(w)); c.height = Math.max(1, Math.round(h)); return c; }
+function toBlob(c, type, q) { return new Promise((res, rej) => c.toBlob(b => b ? res(b) : rej(new Error('No se pudo codificar la imagen')), type, q)); }
+async function decode(blob) { // respeta la orientación EXIF de las fotos de galería
+  try { return await createImageBitmap(blob, { imageOrientation: 'from-image' }); }
+  catch (e) { return await createImageBitmap(blob); }
+}
+function closeImg(x) { if (x && x.close) x.close(); else if (x && x.getContext) x.width = x.height = 1; }
+/** Decodifica un blob a un canvas, limitando los megapíxeles (memoria móvil). Devuelve escala aplicada. */
+async function loadCapped(blob, maxPx = 24e6) {
+  const bmp = await decode(blob), w = bmp.width, h = bmp.height;
+  const s = Math.min(1, Math.sqrt(maxPx / (w * h)));
+  const c = mk(w * s, h * s); c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height); bmp.close();
+  return { c, s, w, h };
+}
+function errMsg(e) {
+  if (typeof e === 'number' && window.cv && cv.exceptionFromPtr) { try { return cv.exceptionFromPtr(e).msg; } catch (_) {} }
+  return (e && e.message) || String(e);
+}
+function vibrate(ms) { try { navigator.vibrate && navigator.vibrate(ms); } catch (e) {} }
+const fmtNum = (v, d = 1) => (+v.toFixed(d)).toString().replace('.', ',');
+
+/* ---- Álgebra de homografías 3x3 (fila mayor) ---- */
+const M3 = {
+  I: [1, 0, 0, 0, 1, 0, 0, 0, 1],
+  mul(a, b) { const r = new Array(9); for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) r[i * 3 + j] = a[i * 3] * b[j] + a[i * 3 + 1] * b[3 + j] + a[i * 3 + 2] * b[6 + j]; return r; },
+  inv(m) {
+    const [a, b, c, d, e, f, g, h, i] = m;
+    const A = e * i - f * h, B = -(d * i - f * g), C = d * h - e * g, det = a * A + b * B + c * C;
+    if (Math.abs(det) < 1e-12) return null;
+    return [A / det, -(b * i - c * h) / det, (b * f - c * e) / det, B / det, (a * i - c * g) / det, -(a * f - c * d) / det, C / det, -(a * h - b * g) / det, (a * e - b * d) / det];
+  },
+  ap(m, x, y) { const w = m[6] * x + m[7] * y + m[8]; return [(m[0] * x + m[1] * y + m[2]) / w, (m[3] * x + m[4] * y + m[5]) / w]; },
+  sc(s) { return [s, 0, 0, 0, s, 0, 0, 0, 1]; },
+  tr(x, y) { return [1, 0, x, 0, 1, y, 0, 0, 1]; },
+};
+/** Lados medios de un cuadrilátero TL,TR,BR,BL → [ancho medio, alto medio]. */
+function quadSize(q) {
+  const d = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
+  return [(d(q[0], q[1]) + d(q[3], q[2])) / 2, (d(q[0], q[3]) + d(q[1], q[2])) / 2];
+}
+
+/* =========================================================================
+   1) CARGA ASÍNCRONA DE OPENCV.JS CON PROGRESO
+      Se descarga con fetch() en streaming para poder mostrar el porcentaje,
+      y se inyecta como blob. El .wasm va embebido en opencv.js.
+   ========================================================================= */
+const CV_URLS = [
+  'https://docs.opencv.org/4.10.0/opencv.js',                                          // CDN oficial
+  'https://cdn.jsdelivr.net/npm/@techstark/opencv-js@4.10.0-release.1/dist/opencv.js', // respaldo
+];
+function setCvProgress(p, label) {
+  const pct = Math.round(p * 100);
+  $('#splP').style.width = pct + '%';
+  $('#cvPill').textContent = label || ('Motor ' + pct + '%');
+}
+async function loadOpenCV() {
+  for (const url of CV_URLS) {
+    try {
+      const res = await fetch(url, { mode: 'cors' });
+      if (!res.ok || !res.body) throw new Error('HTTP ' + res.status);
+      const total = +res.headers.get('content-length') || 0;
+      const reader = res.body.getReader(); const chunks = []; let got = 0;
+      for (;;) {
+        const { done, value } = await reader.read(); if (done) break;
+        chunks.push(value); got += value.length;
+        setCvProgress(total ? Math.min(0.92, got / total * 0.92) : Math.min(0.9, got / 11e6 * 0.9));
+      }
+      setCvProgress(0.94, 'Compilando…'); $('#splS').textContent = 'Compilando WebAssembly…';
+      const blobUrl = URL.createObjectURL(new Blob(chunks, { type: 'text/javascript' }));
+      await new Promise((ok, ko) => { const s = document.createElement('script'); s.src = blobUrl; s.async = true; s.onload = ok; s.onerror = ko; document.head.appendChild(s); });
+      await waitCv();
+      return true;
+    } catch (e) { console.warn('OpenCV desde', url, 'falló:', e); }
+  }
+  return false;
+}
+/** Espera a que el runtime WASM esté listo (compatible con builds "Module" y "Promise"). */
+function waitCv() {
+  return new Promise((resolve, reject) => {
+    const t0 = Date.now();
+    const tick = () => {
+      const c = window.cv;
+      if (c && c instanceof Promise) { c.then(m => { window.cv = m; resolve(); }, reject); return; }
+      if (c && c.Mat && c.getBuildInformation) { resolve(); return; }
+      if (Date.now() - t0 > 90000) { reject(new Error('Tiempo de espera de OpenCV agotado')); return; }
+      setTimeout(tick, 60);
+    };
+    tick();
+  });
+}
+
+/* =========================================================================
+   2) CÁMARA WEBRTC
+      · facingMode {exact:"environment"} a 3840×2160 (o el máximo disponible)
+      · En Samsung se busca la trasera PRINCIPAL ("camera2 0") y no la gran angular
+      · Linterna (torch) y bloqueo de enfoque/exposición vía applyConstraints
+   ========================================================================= */
+/** Muestra un aviso sobre el visor. Tocar el aviso reintenta abrir la cámara. */
+function camMsg(txt) { const m = $('#camMsg'); m.hidden = !txt; m.innerHTML = txt ? txt + '<br><br><b style="color:#ffb547">Toca aquí para reintentar</b>' : ''; }
+/** Traduce el error de getUserMedia a una causa concreta y su solución. */
+function camErrText(e) {
+  const n = (e && e.name) || 'Error';
+  if (n === 'NotAllowedError' || n === 'SecurityError') return 'Chrome tiene la cámara bloqueada para esta página. Toca el icono junto a la dirección › Permisos › Cámara › Permitir, y recarga.';
+  if (n === 'NotReadableError' || n === 'AbortError') return 'La cámara está ocupada o bloqueada por el sistema. Cierra otras apps que la usen y comprueba en el panel rápido que «Acceso a la cámara» está activado.';
+  if (n === 'NotFoundError' || n === 'OverconstrainedError') return 'No se encontró una cámara compatible en este dispositivo.';
+  return 'No se pudo abrir la cámara (' + n + (e && e.message ? ': ' + e.message : '') + ').';
+}
+/** Prueba varias configuraciones; reintenta si la cámara aún se está liberando (típico en Samsung). */
+async function openStream(list) {
+  let err = null;
+  for (const v of list) {
+    for (let r = 0; r < 3; r++) {
+      try { return { stream: await navigator.mediaDevices.getUserMedia({ video: v, audio: false }) }; }
+      catch (e) { err = e; if (e.name === 'NotReadableError' || e.name === 'AbortError') { await sleep(500); continue; } break; }
+    }
+    if (err && (err.name === 'NotAllowedError' || err.name === 'SecurityError')) break; // sin permiso: no insistir
+  }
+  return { err };
+}
+let camOpening = null;
+function startCamera() { // evita aperturas simultáneas
+  if (S.stream) return Promise.resolve(true);
+  if (!camOpening) camOpening = openCamera().finally(() => camOpening = null);
+  return camOpening;
+}
+async function openCamera() {
+  if (!window.isSecureContext) { camMsg('La cámara solo funciona en HTTPS (o localhost). Ahora la página se abre como ' + location.protocol + '//… Mientras tanto puedes importar fotos desde Galería o URL.'); return false; }
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) { camMsg('Este navegador no permite acceder a la cámara. Usa Chrome para Android.'); return false; }
+  camMsg('');
+  const base = { width: { ideal: 3840 }, height: { ideal: 2160 }, frameRate: { ideal: 30 } };
+  const defaults = [{ ...base, facingMode: { exact: 'environment' } }, { ...base, facingMode: 'environment' }, base, true];
+  let { stream, err } = await openStream(S.devId ? [{ ...base, deviceId: { exact: S.devId } }, ...defaults] : defaults);
+  if (!stream) { camMsg(camErrText(err)); return false; }
+  // Preferir la cámara trasera PRINCIPAL (Samsung: "camera2 0, facing back"), con vuelta atrás si falla
+  if (!S.devId) {
+    try {
+      const cur = stream.getVideoTracks()[0].getSettings().deviceId;
+      const devs = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'videoinput');
+      const main = devs.find(d => /camera2 0[ ,]/i.test(d.label));
+      S.devId = cur;
+      if (main && main.deviceId && main.deviceId !== cur) {
+        stream.getTracks().forEach(t => t.stop()); await sleep(350);
+        const sw = await openStream([{ ...base, deviceId: { exact: main.deviceId } }]);
+        if (sw.stream) { stream = sw.stream; S.devId = main.deviceId; }
+        else {
+          const back = await openStream(defaults);
+          if (!back.stream) { camMsg(camErrText(back.err)); return false; }
+          stream = back.stream;
+        }
+      }
+    } catch (e) {}
+  }
+  S.stream = stream; S.track = stream.getVideoTracks()[0];
+  S.track.addEventListener('ended', () => { S.stream = null; S.track = null; if ($('#sheet').hidden) camMsg('La cámara se ha desconectado.'); });
+  const v = $('#video'); v.srcObject = stream;
+  try { await v.play(); } catch (e) {}
+  camMsg('');
+  await new Promise(r => { if (v.videoWidth) r(); else v.onloadedmetadata = () => r(); setTimeout(r, 1500); });
+  const caps = (S.track.getCapabilities && S.track.getCapabilities()) || {};
+  $('#bTorch').disabled = !caps.torch;
+  $('#bLock').disabled = !(caps.focusMode || caps.exposureMode);
+  S.torch = false; S.locked = false; $('#bTorch').classList.remove('on'); $('#bLock').classList.remove('on');
+  $('#resLbl').hidden = false; $('#resLbl').textContent = v.videoWidth + '×' + v.videoHeight;
+  requestWake(); sizeGhost();
+  return true;
+}
+function stopCamera() {
+  stopSweep();
+  if (S.stream) S.stream.getTracks().forEach(t => t.stop());
+  S.stream = null; S.track = null; $('#video').srcObject = null;
+}
+async function setTorch(on) {
+  if (!S.track) return;
+  try { await S.track.applyConstraints({ advanced: [{ torch: on }] }); S.torch = on; $('#bTorch').classList.toggle('on', on); }
+  catch (e) { toast('La linterna no está disponible en esta cámara'); }
+}
+/** Bloquea enfoque/exposición/balance en el valor actual (o vuelve a continuo). */
+async function toggleLock() {
+  if (!S.track) return;
+  const caps = S.track.getCapabilities() || {}, st = S.track.getSettings() || {};
+  const want = !S.locked, adv = {};
+  const pick = (list, prefs) => Array.isArray(list) ? prefs.find(p => list.includes(p)) : undefined;
+  if (caps.focusMode) { const m = want ? pick(caps.focusMode, ['single-shot', 'manual']) : pick(caps.focusMode, ['continuous']); if (m) { adv.focusMode = m; if (m === 'manual' && st.focusDistance != null) adv.focusDistance = st.focusDistance; } }
+  if (caps.exposureMode) { const m = want ? pick(caps.exposureMode, ['manual', 'single-shot']) : pick(caps.exposureMode, ['continuous']); if (m) { adv.exposureMode = m; if (m === 'manual' && st.exposureTime != null) adv.exposureTime = st.exposureTime; } }
+  if (caps.whiteBalanceMode) { const m = want ? pick(caps.whiteBalanceMode, ['manual', 'single-shot']) : pick(caps.whiteBalanceMode, ['continuous']); if (m) { adv.whiteBalanceMode = m; if (m === 'manual' && st.colorTemperature) adv.colorTemperature = st.colorTemperature; } }
+  if (!Object.keys(adv).length) { toast('Bloqueo de enfoque/exposición no disponible'); return; }
+  try { await S.track.applyConstraints({ advanced: [adv] }); S.locked = want; $('#bLock').classList.toggle('on', want); toast(want ? 'Enfoque y exposición bloqueados' : 'Enfoque y exposición automáticos'); }
+  catch (e) { toast('No se pudo cambiar el bloqueo AE/AF'); }
+}
+async function requestWake() { try { if ('wakeLock' in navigator && !S.wake) { S.wake = await navigator.wakeLock.request('screen'); S.wake.addEventListener('release', () => S.wake = null); } } catch (e) {} }
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) { stopSweep(); return; }
+  if (S.stream) requestWake();
+  else if ($('#sheet').hidden) startCamera(); // al volver de Ajustes tras conceder el permiso
+});
+
+/* =========================================================================
+   3) CAPTURA Y GESTOR DE CAPTURAS
+   ========================================================================= */
+/** Nitidez rápida (laplaciano medio) para descartar fotogramas movidos en el barrido. */
+function sharpness() {
+  const v = $('#video'); if (!v.videoWidth) return 0;
+  const w = 192, h = Math.round(192 * v.videoHeight / v.videoWidth);
+  const c = sharpness.c || (sharpness.c = mk(w, h)); c.width = w; c.height = h;
+  const x = c.getContext('2d', { willReadFrequently: true }); x.drawImage(v, 0, 0, w, h);
+  const d = x.getImageData(0, 0, w, h).data; const g = new Float32Array(w * h);
+  for (let i = 0, j = 0; i < g.length; i++, j += 4) g[i] = d[j] * .299 + d[j + 1] * .587 + d[j + 2] * .114;
+  let s = 0;
+  for (let y = 1; y < h - 1; y++) for (let xx = 1; xx < w - 1; xx++) { const k = y * w + xx; s += Math.abs(4 * g[k] - g[k - 1] - g[k + 1] - g[k - w] - g[k + w]); }
+  return s / ((w - 2) * (h - 2));
+}
+function doFlash() { const f = $('#flash'); f.classList.add('on'); requestAnimationFrame(() => requestAnimationFrame(() => f.classList.remove('on'))); }
+/** Captura un fotograma a resolución completa del stream (o foto HQ con ImageCapture). */
+async function shoot(fromSweep) {
+  if (!S.stream) { // reintento: p. ej. el permiso se concedió después de cargar la página
+    toast('Activando cámara…', 1500);
+    if (await startCamera()) { toast('Cámara lista: encuadra y vuelve a disparar'); setMode(S.mode); }
+    else toast('Cámara no disponible: mira el aviso del visor', 3500, true);
+    return;
+  }
+  let blob = null;
+  if (!fromSweep && cfg.hq && 'ImageCapture' in window) {
+    try { blob = await new ImageCapture(S.track).takePhoto(); if (S.torch) setTorch(true); } catch (e) { blob = null; }
+  }
+  if (!blob) {
+    const v = $('#video'); const w = v.videoWidth, h = v.videoHeight; if (!w) return;
+    const c = mk(w, h); c.getContext('2d').drawImage(v, 0, 0, w, h);
+    blob = await toBlob(c, 'image/jpeg', 0.95); closeImg(c);
+  }
+  doFlash(); vibrate(18);
+  await addCapture(blob, 'cam', S.mode === 'patch' ? 'patch' : 'scan');
+}
+/* ---- Barrido guiado: auto-captura cada N s, saltando fotogramas borrosos ---- */
+function startSweep() {
+  stopSweep(); S.sharp = []; S.skips = 0;
+  S.sweep = setInterval(sweepTick, cfg.interval * 1000);
+  $('#sweepInd').hidden = false; $('#shutter').classList.add('rec');
+  toast('Barrido: desliza el móvil despacio. Toca de nuevo para parar');
+}
+function stopSweep() {
+  if (S.sweep) clearInterval(S.sweep); S.sweep = null;
+  $('#sweepInd').hidden = true; $('#shutter').classList.remove('rec');
+}
+async function sweepTick() {
+  if (S.shooting) return;
+  const sc = sharpness(); S.sharp.push(sc); if (S.sharp.length > 8) S.sharp.shift();
+  const med = [...S.sharp].sort((a, b) => a - b)[S.sharp.length >> 1];
+  if (S.sharp.length > 3 && sc < med * 0.55 && S.skips < 2) { S.skips++; return; }
+  S.skips = 0; S.shooting = true;
+  try { await shoot(true); } finally { S.shooting = false; }
+}
+
+/** Añade una imagen al gestor. role: 'scan' (unir) | 'patch'. section: back|spine|front|null. */
+async function addCapture(blob, src, role, section = null) {
+  const bmp = await decode(blob);
+  const w = bmp.width, h = bmp.height, s = Math.min(1, 720 / Math.max(w, h));
+  const c = mk(w * s, h * s); c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height); bmp.close();
+  const prevURL = URL.createObjectURL(await toBlob(c, 'image/jpeg', 0.8)); closeImg(c);
+  const img = new Image(); img.src = prevURL; try { await img.decode(); } catch (e) {}
+  const item = { id: ++S.uid, blob, w, h, src, role, section, prevURL, img };
+  S.caps.push(item);
+  renderStrip(); drawGhost();
+  if (!$('#sheet').hidden) { renderPatchSrcs(); renderSlots(); }
+  return item;
+}
+const capById = id => S.caps.find(c => c.id === id);
+function removeCap(id) {
+  const i = S.caps.findIndex(c => c.id === id); if (i < 0) return;
+  URL.revokeObjectURL(S.caps[i].prevURL); S.caps.splice(i, 1);
+  if (S.patchSel === id) S.patchSel = 'auto';
+  for (const k of SEC_KEYS) if (S.slots[k] && S.slots[k].capId === id) S.slots[k] = null;
+  renderStrip(); drawGhost(); if (!$('#sheet').hidden) { renderPatchSrcs(); renderSlots(); }
+}
+function renderStrip() {
+  const st = $('#strip'); st.querySelectorAll('.th').forEach(n => n.remove());
+  $('#stripEmpty').hidden = S.caps.length > 0;
+  S.caps.forEach((c, i) => {
+    const d = document.createElement('div');
+    d.className = 'th ' + c.role + (c.section ? ' sec' : '');
+    const tag = c.section ? SEC_TAG[c.section] : c.role === 'patch' ? '🩹' : (c.src === 'cam' ? '' : c.src === 'url' ? '🔗' : '🖼');
+    d.innerHTML = `<img src="${c.prevURL}" alt=""><button class="bd" title="Cambiar uso">${i + 1}${tag ? '·' + tag : ''}</button><button class="x" aria-label="Eliminar">×</button>`;
+    d.querySelector('.x').onclick = e => { e.stopPropagation(); removeCap(c.id); };
+    d.querySelector('.bd').onclick = e => { // tocar el número alterna "unir" ↔ "parche"
+      e.stopPropagation(); if (c.section) { toast('Imagen asignada a ' + SEC_NAME[c.section]); return; }
+      c.role = c.role === 'scan' ? 'patch' : 'scan'; renderStrip(); drawGhost();
+      toast(c.role === 'patch' ? 'Captura ' + (i + 1) + ': usada como parche' : 'Captura ' + (i + 1) + ': usada para unir');
+    };
+    st.appendChild(d);
+  });
+  st.scrollLeft = st.scrollWidth;
+  const scans = S.caps.filter(c => c.role === 'scan' && !c.section).length, other = S.caps.length - scans;
+  $('#count').textContent = scans; $('#countSub').textContent = other ? 'unir +' + other : 'capt.';
+}
+
+/* ---- Guía visual: franja semitransparente con el ~30% final de la última captura ---- */
+function sizeGhost() {
+  const g = $('#ghost'), r = $('#viewer').getBoundingClientRect(), k = Math.min(2, devicePixelRatio || 1);
+  g.width = Math.round(r.width * k); g.height = Math.round(r.height * k); drawGhost();
+}
+function drawGhost() {
+  const g = $('#ghost'), x = g.getContext('2d'); x.clearRect(0, 0, g.width, g.height);
+  $('#grid').hidden = !cfg.grid;
+  if (!cfg.ghost) return;
+  const want = S.mode === 'patch' ? 'patch' : 'scan';
+  const last = [...S.caps].reverse().find(c => c.role === want && !c.section && c.src === 'cam');
+  if (!last || !last.img.naturalWidth) return;
+  const W = g.width, H = g.height, iw = last.img.naturalWidth, ih = last.img.naturalHeight;
+  const s = Math.max(W / iw, H / ih), dw = iw * s, dh = ih * s; // mismo encuadre "cover" que el vídeo
+  let dx = (W - dw) / 2, dy = (H - dh) / 2;
+  const ov = 0.7; // desplazar 70% ⇒ queda visible el 30% de borde
+  if (cfg.dir === 'down') dy -= dh * ov; else if (cfg.dir === 'up') dy += dh * ov;
+  else if (cfg.dir === 'right') dx -= dw * ov; else dx += dw * ov;
+  x.globalAlpha = 0.42; x.drawImage(last.img, dx, dy, dw, dh); x.globalAlpha = 1;
+  x.strokeStyle = '#ffb547'; x.lineWidth = 3; x.setLineDash([12, 9]); x.beginPath();
+  if (cfg.dir === 'down') { x.moveTo(0, dy + dh); x.lineTo(W, dy + dh); }
+  else if (cfg.dir === 'up') { x.moveTo(0, dy); x.lineTo(W, dy); }
+  else if (cfg.dir === 'right') { x.moveTo(dx + dw, 0); x.lineTo(dx + dw, H); }
+  else { x.moveTo(dx, 0); x.lineTo(dx, H); }
+  x.stroke(); x.setLineDash([]);
+}
+const DIRS = ['down', 'up', 'right', 'left'], DIR_ICON = { down: '⬇️', up: '⬆️', right: '➡️', left: '⬅️' };
+
+/* ---- Modos: Manual · Barrido guiado · Pasada extra ---- */
+const BANNERS = {
+  manual: 'Contraportada + Lomo + Portada · de arriba a abajo, ~30% de solape entre fotos',
+  sweep: 'Barrido guiado: pulsa el disparador y desliza el móvil despacio (auto-captura)',
+  patch: 'Pasada extra: captura la zona sin etiqueta ni reflejo, con contexto alrededor',
+};
+function setMode(m) {
+  stopSweep(); S.mode = m;
+  const chip = $('#modeChip'); chip.textContent = m === 'manual' ? 'Manual' : m === 'sweep' ? 'Barrido' : 'Pasada extra';
+  chip.className = 'chip' + (m === 'sweep' ? ' acc' : m === 'patch' ? ' patch' : '');
+  $('#bMode').innerHTML = m === 'sweep' ? 'Barrido<small>auto cada ' + fmtNum(cfg.interval) + ' s</small>' : m === 'patch' ? 'Pasada extra<small>toca: Manual</small>' : 'Manual<small>toca: Barrido</small>';
+  const sh = $('#shutter'); sh.classList.toggle('sweep', m === 'sweep'); sh.classList.toggle('patch', m === 'patch');
+  const b = $('#banner'); b.textContent = BANNERS[m]; b.classList.toggle('patch', m === 'patch');
+  const st = $('#bStitch');
+  if (m === 'patch' && S.returnPatch) { st.className = 'side patch'; st.innerHTML = 'Usar ✓<small>volver a limpiar</small>'; }
+  else { st.className = 'side primary'; st.innerHTML = 'Unir<small>generar cubierta</small>'; }
+  drawGhost();
+}
+
+/* =========================================================================
+   4) MOTOR DE UNIÓN EN DOS FASES
+      Fase A (baja resolución): AKAZE/ORB → BFMatcher(knn, ratio 0.75) →
+               findHomography(RANSAC). Cada fragmento se encadena contra el
+               fragmento previo con más inliers; luego se re-ancla al central.
+      Fase B (alta resolución): cada original se deforma solo en su ROI con
+               warpPerspective y se funde con pesos por distancia al borde
+               (feather) + compensación de exposición en el solape.
+   ========================================================================= */
+function makeDetector(forceOrb) {
+  if (!forceOrb && cfg.detector === 'akaze' && cv.AKAZE) { try { return new cv.AKAZE(); } catch (e) {} }
+  return new cv.ORB(5000);
+}
+/** Puntos clave + descriptores binarios. Si AKAZE encuentra poca textura, reintenta con ORB. */
+function features(rgba, mask) {
+  const g = new cv.Mat(); cv.cvtColor(rgba, g, cv.COLOR_RGBA2GRAY);
+  let out = null;
+  for (const forceOrb of [false, true]) {
+    const det = makeDetector(forceOrb), kp = new cv.KeyPointVector(), des = new cv.Mat(), m = mask || new cv.Mat();
+    try { det.detectAndCompute(g, m, kp, des); } catch (e) { console.warn(errMsg(e)); }
+    const n = kp.size(), pts = new Float32Array(n * 2);
+    for (let i = 0; i < n; i++) { const p = kp.get(i).pt; pts[2 * i] = p.x; pts[2 * i + 1] = p.y; }
+    kp.delete(); det.delete(); if (!mask) m.delete();
+    if (out) out.des.delete();
+    out = { pts, des };
+    if (n >= 150 || forceOrb || cfg.detector !== 'akaze') break;
+  }
+  g.delete();
+  return out;
+}
+/** Rechaza homografías degeneradas (espejos, escalas absurdas, perspectiva extrema). */
+function saneH(h) {
+  if (!h || h.some(v => !isFinite(v))) return false;
+  const n = h.map(v => v / h[8]); const det = n[0] * n[4] - n[1] * n[3];
+  return det > 0.15 && det < 6 && Math.abs(n[6]) < 0.0025 && Math.abs(n[7]) < 0.0025;
+}
+/** Homografía A → B con BFMatcher (Hamming) + test de Lowe + RANSAC. */
+function matchH(fa, fb, minInl = 15) {
+  if (!fa || !fb || fa.des.rows < 8 || fb.des.rows < 8) return null;
+  const bf = new cv.BFMatcher(cv.NORM_HAMMING, false), mm = new cv.DMatchVectorVector();
+  bf.knnMatch(fa.des, fb.des, mm, 2);
+  const src = [], dst = [];
+  for (let i = 0; i < mm.size(); i++) {
+    const v = mm.get(i);
+    if (v.size() >= 2) { const a = v.get(0), b = v.get(1); if (a.distance < 0.75 * b.distance) { src.push(fa.pts[2 * a.queryIdx], fa.pts[2 * a.queryIdx + 1]); dst.push(fb.pts[2 * a.trainIdx], fb.pts[2 * a.trainIdx + 1]); } }
+    v.delete();
+  }
+  mm.delete(); bf.delete();
+  const n = src.length / 2; if (n < Math.max(10, minInl)) return null;
+  const sM = cv.matFromArray(n, 1, cv.CV_32FC2, src), dM = cv.matFromArray(n, 1, cv.CV_32FC2, dst), mask = new cv.Mat();
+  let H = null, inl = 0;
+  try {
+    const Hm = cv.findHomography(sM, dM, cv.RANSAC, 4, mask);
+    if (!Hm.empty()) { H = Array.from(Hm.data64F); const md = mask.data; for (let i = 0; i < md.length; i++) if (md[i]) inl++; }
+    Hm.delete();
+  } catch (e) { console.warn(errMsg(e)); }
+  sM.delete(); dM.delete(); mask.delete();
+  if (!H || inl < minInl || !saneH(H)) return null;
+  return { H, inl, n };
+}
+/** Copia reducida (lado máx. = maxSide) + características. Acepta Blob, ImageBitmap o canvas. */
+async function smallFeatures(src, maxSide) {
+  const img = src instanceof Blob ? await decode(src) : src;
+  const s = Math.min(1, maxSide / Math.max(img.width, img.height));
+  const c = mk(img.width * s, img.height * s); c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+  const m = cv.imread(c); const f = features(m); m.delete(); closeImg(c);
+  return { f, s, w: img.width, h: img.height, img };
+}
+/** Deforma una imagen dentro del ROI (rx,ry,rw,rh) del lienzo destino. Canal alfa = píxel válido. */
+function warpInto(src, H, rx, ry, rw, rh, interp, border) {
+  let c = src, tmp = false;
+  if (!(src instanceof HTMLCanvasElement)) { c = mk(src.width, src.height); c.getContext('2d').drawImage(src, 0, 0); tmp = true; }
+  const m = cv.imread(c); if (tmp) closeImg(c);
+  const Hm = cv.matFromArray(3, 3, cv.CV_64F, M3.mul(M3.tr(-rx, -ry), H)), dst = new cv.Mat();
+  cv.warpPerspective(m, dst, Hm, new cv.Size(rw, rh), interp == null ? cv.INTER_LINEAR : interp, border == null ? cv.BORDER_CONSTANT : border, new cv.Scalar(0, 0, 0, 0));
+  m.delete(); Hm.delete();
+  return dst;
+}
+function roiOf(H, w, h, W, Hh, pad = 0) {
+  const pts = [[0, 0], [w, 0], [w, h], [0, h]].map(p => M3.ap(H, p[0], p[1]));
+  const xs = pts.map(p => p[0]), ys = pts.map(p => p[1]);
+  const rx = clamp(Math.floor(Math.min(...xs)) - pad, 0, W), ry = clamp(Math.floor(Math.min(...ys)) - pad, 0, Hh);
+  const rx2 = clamp(Math.ceil(Math.max(...xs)) + pad, 0, W), ry2 = clamp(Math.ceil(Math.max(...ys)) + pad, 0, Hh);
+  return { rx, ry, rw: rx2 - rx, rh: ry2 - ry };
+}
+
+async function runStitch() {
+  const items = S.caps.filter(c => c.role === 'scan' && !c.section);
+  if (!items.length) { toast('Captura o importa al menos una imagen'); return; }
+  if (!S.cvReady) { toast('El motor de visión aún se está cargando…'); return; }
+  stopSweep();
+  busy(true, 'Analizando fragmentos…', 0, items.length + ' imágenes'); await frame();
+  const feats = [], Hs = [], D = [], sizes = [], failed = [];
+  try {
+    /* ---------- Fase A: homografías sobre copias reducidas ---------- */
+    for (let i = 0; i < items.length; i++) {
+      busy(true, 'Fase 1 · puntos clave y homografías', i / items.length * 0.45, 'Fragmento ' + (i + 1) + ' de ' + items.length); await frame();
+      const r = await smallFeatures(items[i].blob, cfg.work); closeImg(r.img);
+      feats.push(r.f); D.push(r.s); sizes.push([r.w, r.h]);
+      if (i === 0) { Hs.push(M3.I); continue; }
+      let best = null, bj = -1;
+      for (let j = i - 1; j >= 0; j--) {
+        if (!Hs[j]) continue;
+        const m = matchH(feats[i], feats[j]);
+        if (m && (!best || m.inl > best.inl)) { best = m; bj = j; }
+        if (best && best.inl >= 60 && j <= i - 2) break;
+      }
+      // H_full(i→j) = S(1/Dj) · H_small · S(Di), y se encadena con la de j
+      if (best) Hs.push(M3.mul(Hs[bj], M3.mul(M3.mul(M3.sc(1 / D[bj]), best.H), M3.sc(D[i]))));
+      else { Hs.push(null); failed.push(i + 1); }
+    }
+    feats.forEach(f => f.des.delete());
+    const valid = Hs.map((h, i) => h ? i : -1).filter(i => i >= 0);
+    if (!valid.length) throw new Error('No se pudo alinear ningún fragmento');
+    const ref = valid[valid.length >> 1], Href = M3.inv(Hs[ref]); // re-anclaje al central
+    for (const i of valid) Hs[i] = M3.mul(Href, Hs[i]);
+
+    /* ---------- Disposición del lienzo final ---------- */
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity, maxArea = 0;
+    for (const i of valid) {
+      const [w, h] = sizes[i]; maxArea = Math.max(maxArea, w * h);
+      for (const [x, y] of [[0, 0], [w, 0], [w, h], [0, h]]) { const p = M3.ap(Hs[i], x, y); minX = Math.min(minX, p[0]); maxX = Math.max(maxX, p[0]); minY = Math.min(minY, p[1]); maxY = Math.max(maxY, p[1]); }
+    }
+    const area = (maxX - minX) * (maxY - minY);
+    if (!isFinite(area) || area > maxArea * 60) throw new Error('Alineación inestable: repite con más solape (≈30%) y menos inclinación');
+    const outS = Math.min(1, Math.sqrt(cfg.maxMP * 1e6 / area)); // límite de MP para la memoria del móvil
+    const T = M3.mul(M3.sc(outS), M3.tr(-minX, -minY));
+    const W = Math.ceil((maxX - minX) * outS), Hh = Math.ceil((maxY - minY) * outS);
+    const out = new Uint8ClampedArray(W * Hh * 4), occ = new Uint8Array(W * Hh);
+    const kern = cv.Mat.ones(3, 3, cv.CV_8U);
+
+    /* ---------- Fase B: render sobre los originales a resolución completa ---------- */
+    let n = 0;
+    for (const i of valid) {
+      n++;
+      busy(true, 'Fase 2 · fusión a resolución completa', 0.45 + n / valid.length * 0.5, 'Fragmento ' + n + ' de ' + valid.length + ' · lienzo ' + W + '×' + Hh); await frame();
+      const H = M3.mul(T, Hs[i]); const [w, h] = sizes[i];
+      const { rx, ry, rw, rh } = roiOf(H, w, h, W, Hh);
+      if (rw < 2 || rh < 2) continue;
+      const bmp = await decode(items[i].blob);
+      const dst = warpInto(bmp, H, rx, ry, rw, rh); bmp.close();
+      const N = rw * rh, msk = new cv.Mat(rh, rw, cv.CV_8UC1);
+      { const dd = dst.data, md = msk.data; for (let k = 0; k < N; k++) md[k] = dd[k * 4 + 3] === 255 ? 255 : 0; }
+      cv.erode(msk, msk, kern, new cv.Point(-1, -1), 2);           // evita bordes negros interpolados
+      const dist = new cv.Mat(); cv.distanceTransform(msk, dist, cv.DIST_L2, 3);
+      const dd = dst.data, md = msk.data, df = dist.data32F;       // re-lectura: el heap WASM puede crecer
+      const feather = Math.max(16, Math.round(0.07 * Math.min(rw, rh)));
+      // Compensación de exposición (ganancia de luminancia en la zona solapada)
+      let so = 0, sn = 0, cnt = 0;
+      for (let y = 0; y < rh; y += 2) for (let x = 0; x < rw; x += 2) {
+        const k = y * rw + x; if (!md[k]) continue; const oi = (ry + y) * W + rx + x; if (!occ[oi]) continue;
+        const o4 = oi * 4, k4 = k * 4;
+        so += out[o4] + out[o4 + 1] + out[o4 + 2]; sn += dd[k4] + dd[k4 + 1] + dd[k4 + 2]; cnt++;
+      }
+      const gain = cnt > 500 && sn > 0 ? clamp(so / sn, 0.8, 1.25) : 1;
+      for (let y = 0; y < rh; y++) {
+        const oy = (ry + y) * W + rx, ky = y * rw;
+        for (let x = 0; x < rw; x++) {
+          const k = ky + x; if (!md[k]) continue;
+          const oi = oy + x, o4 = oi * 4, k4 = k * 4;
+          const r = dd[k4] * gain, g = dd[k4 + 1] * gain, b = dd[k4 + 2] * gain;
+          if (!occ[oi]) { out[o4] = r; out[o4 + 1] = g; out[o4 + 2] = b; out[o4 + 3] = 255; occ[oi] = 1; }
+          else { const a = Math.min(1, df[k] / feather), ia = 1 - a; out[o4] = out[o4] * ia + r * a; out[o4 + 1] = out[o4 + 1] * ia + g * a; out[o4 + 2] = out[o4 + 2] * ia + b * a; }
+        }
+      }
+      dst.delete(); msk.delete(); dist.delete();
+    }
+    kern.delete();
+    busy(true, 'Componiendo panorámica…', 0.97); await frame();
+    const R = $('#resC'); R.width = W; R.height = Hh;
+    R.getContext('2d').putImageData(new ImageData(out, W, Hh), 0, 0);
+    Object.assign(S, { hasResult: true, blank: false, rectified: false, px: null, quad: null, crop: null, undo: [], maskFull: null, lowRes: null });
+    $('#sUndo').disabled = true;
+    busy(false);
+    openSheet('rect');
+    autoQuad();
+    const msg = 'Unidos ' + valid.length + '/' + items.length + ' fragmentos' + (outS < 1 ? ' · limitado a ' + cfg.maxMP + ' MP' : '');
+    toast(failed.length ? msg + ' · sin solape suficiente: nº ' + failed.join(', ') : msg, failed.length ? 5000 : 2600, !!failed.length);
+  } catch (e) {
+    busy(false); console.error(e);
+    toast('Error al unir: ' + errMsg(e), 5000, true);
+  }
+}
+
+/* =========================================================================
+   5) HOJA DE EDICIÓN: visor con zoom, capas y gestos
+      Capas: resC (resultado, resolución real) · secC (imagen fuente al
+      editar esquinas de una sección) · maskV (máscara de etiqueta) · ov (UI)
+   ========================================================================= */
+const activeCanvas = () => S.view === 'section' ? $('#secC') : $('#resC');
+/** Crea un lienzo blanco con las medidas actuales (para ensamblar solo por secciones). */
+function makeBlankBase() {
+  const P = calcPx(S.dims), R = $('#resC'); R.width = P.W; R.height = P.H;
+  const x = R.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, P.W, P.H);
+  Object.assign(S, { hasResult: true, blank: true, rectified: true, px: P, quad: null, crop: null, maskFull: null, lowRes: null });
+}
+function openSheet(tab) {
+  if (!S.hasResult) { makeBlankBase(); tab = 'sec'; }
+  stopCamera();
+  $('#sheet').hidden = false;
+  S.view = 'result'; showView();
+  setTab(tab || S.tab);
+  S.zoom = 1; requestAnimationFrame(layoutStage);
+}
+function closeSheet() {
+  if (S.view === 'section') exitSectionEdit();
+  $('#sheet').hidden = true; S.painting = false;
+  startCamera().then(() => setMode(S.mode));
+}
+function showView() {
+  $('#resC').hidden = S.view !== 'result'; $('#secC').hidden = S.view !== 'section'; $('#maskV').hidden = S.view !== 'result';
+  $$('.pane').forEach(p => p.hidden = p.dataset.pane !== (S.view === 'section' ? 'secedit' : S.tab));
+}
+function setTab(t) {
+  if (S.view === 'section') exitSectionEdit();
+  S.tab = t;
+  $$('.tabs button').forEach(b => b.classList.toggle('on', b.dataset.tab === t));
+  showView();
+  $('#sTitle').textContent = { rect: 'Medidas y enderezado', clean: 'Limpiar etiquetas', sec: 'Ensamblaje por secciones', crop: 'Recorte final', exp: 'Exportar 300 DPI' }[t];
+  if (t !== 'clean') setTool('pan'); else if (S.tool === 'pan') setTool('paint');
+  if (t === 'rect') { fillDims(); updateRectInfo(); }
+  if (t === 'clean') { renderPatchSrcs(); $('#blendSel').value = cfg.blend; }
+  if (t === 'sec') renderSlots();
+  if (t === 'crop') { if (!S.crop) cropPreset('all'); updateCropInfo(); }
+  if (t === 'exp') updateExpInfo();
+  updateOvMode(); drawOverlay();
+}
+function setTool(t) {
+  S.tool = t;
+  $('#tPaint').classList.toggle('on', t === 'paint'); $('#tRect').classList.toggle('on', t === 'rect'); $('#tPan').classList.toggle('on', t === 'pan');
+  updateOvMode();
+}
+/** La capa de interacción solo captura gestos cuando hay algo que arrastrar o pintar (si no, deja hacer scroll). */
+function updateOvMode() {
+  const active = S.view === 'section' || (S.tab === 'rect' && !!S.quad) || (S.tab === 'crop' && !!S.crop) ||
+    (S.tab === 'clean' && (S.tool === 'paint' || S.tool === 'rect'));
+  $('#ov').style.pointerEvents = active ? 'auto' : 'none';
+}
+function layoutStage() {
+  const A = activeCanvas(); if (!A.width || A.width < 2) return;
+  const wrap = $('#stageWrap'); const fit = Math.min((wrap.clientWidth - 8) / A.width, (wrap.clientHeight - 8) / A.height);
+  S.fit = fit; const sc = fit * S.zoom;
+  const cw = Math.max(1, Math.round(A.width * sc)), ch = Math.max(1, Math.round(A.height * sc));
+  const st = $('#stage'); st.style.width = cw + 'px'; st.style.height = ch + 'px';
+  for (const id of ['resC', 'secC', 'maskV', 'ov']) { const c = $('#' + id); c.style.width = cw + 'px'; c.style.height = ch + 'px'; }
+  const k = Math.min(devicePixelRatio || 1, 4096 / Math.max(cw, ch));
+  for (const id of ['maskV', 'ov']) { const c = $('#' + id); c.width = Math.round(cw * k); c.height = Math.round(ch * k); }
+  S.ovK = $('#ov').width / A.width;
+  redrawMaskView(); drawOverlay();
+}
+const scrPx = () => 1 / (S.fit * S.zoom); // píxeles de imagen por píxel CSS
+
+/** Rectángulos de las tres zonas en el lienzo enderezado (respeta desplazamientos por recorte). */
+function secRects(P = S.px) {
+  if (!P) return null;
+  return {
+    back: { x: P.bx, y: P.by, w: P.coverW, h: P.innerH },
+    spine: { x: P.bx + P.coverW, y: P.by, w: P.spine, h: P.innerH },
+    front: { x: P.bx + P.coverW + P.spine, y: P.by, w: P.coverW, h: P.innerH },
+  };
+}
+const curQuad = () => S.view === 'section' ? S.seQuad : (S.tab === 'rect' ? S.quad : null);
+
+function drawOverlay() {
+  const ov = $('#ov'), x = ov.getContext('2d'), k = S.ovK; x.clearRect(0, 0, ov.width, ov.height);
+  const css = (ov.width / (parseFloat(ov.style.width) || ov.width)) || 1; // px de backing por px CSS
+  const q0 = curQuad();
+  /* --- Cuadrilátero de 4 esquinas (enderezado o sección) --- */
+  if (q0) {
+    const q = q0.map(p => [p[0] * k, p[1] * k]);
+    x.fillStyle = 'rgba(0,0,0,.38)'; x.beginPath(); x.rect(0, 0, ov.width, ov.height); x.moveTo(q[0][0], q[0][1]); for (let i = 3; i >= 0; i--) x.lineTo(q[i][0], q[i][1]); x.closePath(); x.fill('evenodd');
+    x.strokeStyle = '#ffb547'; x.lineWidth = 2.5 * css; x.beginPath(); q.forEach((p, i) => i ? x.lineTo(p[0], p[1]) : x.moveTo(p[0], p[1])); x.closePath(); x.stroke();
+    // borde superior resaltado (indica la orientación "arriba")
+    x.strokeStyle = '#3ddc97'; x.lineWidth = 4 * css; x.beginPath(); x.moveTo(q[0][0], q[0][1]); x.lineTo(q[1][0], q[1][1]); x.stroke();
+    x.font = `700 ${12 * css}px system-ui`; x.textAlign = 'center'; x.textBaseline = 'middle';
+    q.forEach((p, i) => {
+      x.beginPath(); x.arc(p[0], p[1], 14 * css, 0, 7); x.fillStyle = i === S.drag ? '#ff7a59' : 'rgba(255,181,71,.92)'; x.fill();
+      x.lineWidth = 2 * css; x.strokeStyle = '#1d1405'; x.stroke(); x.fillStyle = '#1d1405'; x.fillText(String(i + 1), p[0], p[1] + 0.5);
+    });
+    const mx = (q[0][0] + q[1][0]) / 2, my = (q[0][1] + q[1][1]) / 2;
+    x.fillStyle = 'rgba(0,0,0,.65)'; x.fillRect(mx - 30 * css, my - 24 * css, 60 * css, 16 * css); x.fillStyle = '#3ddc97'; x.fillText('ARRIBA', mx, my - 16 * css);
+  }
+  /* --- Rectángulo de recorte --- */
+  if (S.view === 'result' && S.tab === 'crop' && S.crop) {
+    const c = S.crop, x0 = c.x0 * k, y0 = c.y0 * k, x1 = c.x1 * k, y1 = c.y1 * k;
+    x.fillStyle = 'rgba(0,0,0,.5)'; x.beginPath(); x.rect(0, 0, ov.width, ov.height); x.rect(x0, y0, x1 - x0, y1 - y0); x.fill('evenodd');
+    x.strokeStyle = '#fff'; x.lineWidth = 2 * css; x.strokeRect(x0, y0, x1 - x0, y1 - y0);
+    x.strokeStyle = 'rgba(255,255,255,.35)'; x.lineWidth = 1 * css; x.beginPath();
+    for (const f of [1 / 3, 2 / 3]) { x.moveTo(x0 + (x1 - x0) * f, y0); x.lineTo(x0 + (x1 - x0) * f, y1); x.moveTo(x0, y0 + (y1 - y0) * f); x.lineTo(x1, y0 + (y1 - y0) * f); }
+    x.stroke();
+    for (const [hx, hy] of [[x0, y0], [x1, y0], [x1, y1], [x0, y1]]) { x.beginPath(); x.arc(hx, hy, 13 * css, 0, 7); x.fillStyle = '#ffb547'; x.fill(); x.lineWidth = 2 * css; x.strokeStyle = '#1d1405'; x.stroke(); }
+  }
+  /* --- Vista previa de selección rectangular de etiqueta --- */
+  if (S.rectPrev) {
+    const [a, b] = S.rectPrev; x.setLineDash([6 * css, 4 * css]); x.strokeStyle = '#ff2d55'; x.lineWidth = 2 * css;
+    x.strokeRect(Math.min(a[0], b[0]) * k, Math.min(a[1], b[1]) * k, Math.abs(b[0] - a[0]) * k, Math.abs(b[1] - a[1]) * k); x.setLineDash([]);
+  }
+  /* --- Guías Contraportada | Lomo | Portada (+ línea de corte si hay sangrado) --- */
+  if (S.view === 'result' && S.px && $('#cGuides').checked && ['sec', 'crop', 'exp'].includes(S.tab)) {
+    const P = S.px, R = secRects(); x.lineWidth = 1.5 * css;
+    if (P.b > 0) { x.setLineDash([6 * css, 5 * css]); x.strokeStyle = 'rgba(255,77,109,.9)'; x.strokeRect(P.bx * k, P.by * k, P.innerW * k, P.innerH * k); x.setLineDash([]); }
+    x.strokeStyle = 'rgba(122,162,255,.95)';
+    for (const xx of [R.spine.x, R.spine.x + R.spine.w]) { x.beginPath(); x.moveTo(xx * k, 0); x.lineTo(xx * k, ov.height); x.stroke(); }
+    x.font = `600 ${12 * css}px system-ui`; x.textAlign = 'center'; x.textBaseline = 'alphabetic';
+    for (const key of SEC_KEYS) {
+      const r = R[key], label = SEC_NAME[key], tx = (r.x + r.w / 2) * k, ty = Math.max(0, r.y * k) + 20 * css, tw = x.measureText(label).width + 10 * css;
+      x.fillStyle = 'rgba(0,0,0,.6)'; x.fillRect(tx - tw / 2, ty - 14 * css, tw, 19 * css); x.fillStyle = '#fff'; x.fillText(label, tx, ty);
+    }
+  }
+}
+
+/* ---- Gestos sobre la capa de interacción ---- */
+function evtToImg(e) {
+  const ov = $('#ov'), r = ov.getBoundingClientRect(), A = activeCanvas();
+  return [(e.clientX - r.left) * A.width / r.width, (e.clientY - r.top) * A.height / r.height];
+}
+function ensureMask() {
+  const R = $('#resC');
+  if (!S.maskFull || S.maskFull.width !== R.width || S.maskFull.height !== R.height) S.maskFull = mk(R.width, R.height);
+  return S.maskFull;
+}
+/** Pinta en la máscara real (resolución completa, blanco) y en la vista (rojo). */
+function paintSeg(a, b) {
+  const m = ensureMask().getContext('2d'), v = $('#maskV').getContext('2d'), w = S.brush * scrPx(), k = S.ovK;
+  for (const [ctx, s, col] of [[m, 1, '#fff'], [v, k, '#ff2d55']]) {
+    ctx.strokeStyle = col; ctx.lineCap = 'round'; ctx.lineJoin = 'round'; ctx.lineWidth = w * s;
+    ctx.beginPath(); ctx.moveTo(a[0] * s, a[1] * s); ctx.lineTo(b[0] * s + 0.01, b[1] * s); ctx.stroke();
+  }
+}
+function paintRect(a, b) {
+  const x0 = Math.min(a[0], b[0]), y0 = Math.min(a[1], b[1]), w = Math.abs(b[0] - a[0]), h = Math.abs(b[1] - a[1]); if (w < 2 || h < 2) return;
+  const m = ensureMask().getContext('2d'), v = $('#maskV').getContext('2d'), k = S.ovK;
+  m.fillStyle = '#fff'; m.fillRect(x0, y0, w, h); v.fillStyle = '#ff2d55'; v.fillRect(x0 * k, y0 * k, w * k, h * k);
+}
+function redrawMaskView() {
+  const v = $('#maskV'), x = v.getContext('2d'); x.clearRect(0, 0, v.width, v.height);
+  if (!S.maskFull) return;
+  x.drawImage(S.maskFull, 0, 0, v.width, v.height);
+  x.globalCompositeOperation = 'source-in'; x.fillStyle = '#ff2d55'; x.fillRect(0, 0, v.width, v.height); x.globalCompositeOperation = 'source-over';
+}
+function clearMask() { if (S.maskFull) S.maskFull.getContext('2d').clearRect(0, 0, S.maskFull.width, S.maskFull.height); redrawMaskView(); }
+function normCrop() {
+  const R = $('#resC'), c = S.crop;
+  const x0 = clamp(Math.min(c.x0, c.x1), 0, R.width), x1 = clamp(Math.max(c.x0, c.x1), 0, R.width);
+  const y0 = clamp(Math.min(c.y0, c.y1), 0, R.height), y1 = clamp(Math.max(c.y0, c.y1), 0, R.height);
+  S.crop = { x0, y0, x1, y1 };
+}
+(function bindOverlay() {
+  const ov = $('#ov');
+  ov.addEventListener('pointerdown', e => {
+    const p = evtToImg(e), tol = 34 * scrPx(), q = curQuad();
+    if (q) {
+      let best = -1, bd = Infinity;
+      q.forEach((h, i) => { const d = Math.hypot(h[0] - p[0], h[1] - p[1]); if (d < bd) { bd = d; best = i; } });
+      if (bd <= tol * 1.6) { S.drag = best; ov.setPointerCapture(e.pointerId); drawOverlay(); }
+    } else if (S.tab === 'crop' && S.crop) {
+      const c = S.crop, corners = [[c.x0, c.y0], [c.x1, c.y0], [c.x1, c.y1], [c.x0, c.y1]];
+      const i = corners.findIndex(h => Math.hypot(h[0] - p[0], h[1] - p[1]) <= tol * 1.4);
+      if (i >= 0) S.cdrag = { type: 'corner', i };
+      else if (p[0] > c.x0 && p[0] < c.x1 && p[1] > c.y0 && p[1] < c.y1) S.cdrag = { type: 'move', dx: p[0] - c.x0, dy: p[1] - c.y0, w: c.x1 - c.x0, h: c.y1 - c.y0 };
+      if (S.cdrag) ov.setPointerCapture(e.pointerId);
+    } else if (S.tab === 'clean' && S.tool === 'paint') {
+      S.painting = true; S.lastP = p; paintSeg(p, p); ov.setPointerCapture(e.pointerId);
+    } else if (S.tab === 'clean' && S.tool === 'rect') {
+      S.rectPrev = [p, p]; ov.setPointerCapture(e.pointerId);
+    }
+  });
+  ov.addEventListener('pointermove', e => {
+    const A = activeCanvas(), p = evtToImg(e), px = clamp(p[0], 0, A.width), py = clamp(p[1], 0, A.height);
+    if (S.drag >= 0) { curQuad()[S.drag] = [px, py]; drawOverlay(); if (S.view === 'result') updateRectInfo(); else updateSeInfo(); }
+    else if (S.cdrag) {
+      const c = S.crop, d = S.cdrag;
+      if (d.type === 'move') { const nx = clamp(p[0] - d.dx, 0, A.width - d.w), ny = clamp(p[1] - d.dy, 0, A.height - d.h); S.crop = { x0: nx, y0: ny, x1: nx + d.w, y1: ny + d.h }; }
+      else { if (d.i === 0 || d.i === 3) c.x0 = px; else c.x1 = px; if (d.i < 2) c.y0 = py; else c.y1 = py; }
+      drawOverlay(); updateCropInfo();
+    }
+    else if (S.painting) { paintSeg(S.lastP, p); S.lastP = p; }
+    else if (S.rectPrev) { S.rectPrev[1] = [px, py]; drawOverlay(); }
+  });
+  const end = () => {
+    if (S.drag >= 0) { S.drag = -1; drawOverlay(); }
+    if (S.cdrag) { S.cdrag = null; normCrop(); drawOverlay(); updateCropInfo(); }
+    if (S.rectPrev) { paintRect(S.rectPrev[0], S.rectPrev[1]); S.rectPrev = null; drawOverlay(); }
+    S.painting = false;
+  };
+  ov.addEventListener('pointerup', end); ov.addEventListener('pointercancel', end);
+})();
+function pushUndo() {
+  const R = $('#resC'), c = mk(R.width, R.height); c.getContext('2d').drawImage(R, 0, 0);
+  S.undo.push({ c, rectified: S.rectified, px: S.px, blank: S.blank, lowRes: S.lowRes, quad: S.quad && S.quad.map(p => p.slice()) });
+  if (S.undo.length > 2) closeImg(S.undo.shift().c);
+  $('#sUndo').disabled = false;
+}
+function undo() {
+  const u = S.undo.pop(); if (!u) return;
+  const R = $('#resC'); R.width = u.c.width; R.height = u.c.height; R.getContext('2d').drawImage(u.c, 0, 0); closeImg(u.c);
+  Object.assign(S, { rectified: u.rectified, px: u.px, blank: u.blank, lowRes: u.lowRes, quad: u.quad, maskFull: null, crop: null });
+  $('#sUndo').disabled = !S.undo.length; layoutStage(); setTab(S.tab); toast('Deshecho');
+}
+
+/** Detecta el contorno cuadrilátero mayor (Canny + contornos + approxPolyDP). */
+function detectQuad(canvas) {
+  if (!S.cvReady) return null;
+  const s = Math.min(1, 900 / Math.max(canvas.width, canvas.height)), c = mk(canvas.width * s, canvas.height * s);
+  c.getContext('2d').drawImage(canvas, 0, 0, c.width, c.height);
+  const m = cv.imread(c), g = new cv.Mat(), e = new cv.Mat(), cs = new cv.MatVector(), hi = new cv.Mat();
+  let quad = null;
+  try {
+    cv.cvtColor(m, g, cv.COLOR_RGBA2GRAY); cv.GaussianBlur(g, g, new cv.Size(5, 5), 0);
+    cv.Canny(g, e, 40, 120); const k = cv.Mat.ones(3, 3, cv.CV_8U); cv.dilate(e, e, k, new cv.Point(-1, -1), 2); k.delete();
+    cv.findContours(e, cs, hi, cv.RETR_EXTERNAL, cv.CHAIN_APPROX_SIMPLE);
+    let bestA = 0, best = null;
+    for (let i = 0; i < cs.size(); i++) {
+      const cn = cs.get(i), a = cv.contourArea(cn);
+      if (a > bestA) { const ap = new cv.Mat(); cv.approxPolyDP(cn, ap, 0.02 * cv.arcLength(cn, true), true); if (ap.rows === 4 && cv.isContourConvex(ap)) { bestA = a; best = []; for (let j = 0; j < 4; j++) best.push([ap.data32S[2 * j] / s, ap.data32S[2 * j + 1] / s]); } ap.delete(); }
+      cn.delete();
+    }
+    if (bestA > 0.2 * c.width * c.height) quad = orderQuad(best);
+  } catch (err) { console.warn(errMsg(err)); }
+  m.delete(); g.delete(); e.delete(); cs.delete(); hi.delete(); closeImg(c);
+  return quad;
+}
+function orderQuad(pts) { // → [sup-izq, sup-der, inf-der, inf-izq]
+  const s = pts.map(p => p[0] + p[1]), d = pts.map(p => p[1] - p[0]);
+  return [pts[s.indexOf(Math.min(...s))], pts[d.indexOf(Math.min(...d))], pts[s.indexOf(Math.max(...s))], pts[d.indexOf(Math.max(...d))]];
+}
+const insetQuad = (c, f) => [[c.width * f, c.height * f], [c.width * (1 - f), c.height * f], [c.width * (1 - f), c.height * (1 - f)], [c.width * f, c.height * (1 - f)]];
+function autoQuad() {
+  const R = $('#resC'); if (!R.width) return;
+  const q = detectQuad(R); S.quad = q || insetQuad(R, 0.01);
+  updateOvMode(); drawOverlay(); updateRectInfo();
+  if (S.tab === 'rect') toast(q ? 'Bordes detectados: ajusta las esquinas si hace falta' : 'Sin bordes claros: arrastra las 4 esquinas', 3000);
+}
+
+/* =========================================================================
+   6) MEDIDAS FÍSICAS Y ENDEREZADO A 300 DPI
+      píxeles = mm / 25.4 × 300. Reescalado de alta calidad:
+      · ampliación → INTER_LANCZOS4
+      · reducción fuerte → prefiltrado INTER_AREA y después Lanczos4
+   ========================================================================= */
+const unitMM = () => S.unit === 'mm' ? 1 : 10;
+function fillDims() {
+  const f = unitMM(), d = S.unit === 'mm' ? 1 : 2, v = mm => +(mm / f).toFixed(d);
+  $('#fUnit').value = S.unit; $$('.u').forEach(e => e.textContent = S.unit);
+  $('#fH').value = v(S.dims.h); $('#fW').value = v(S.dims.w); $('#fS').value = v(S.dims.spine); $('#fB').value = v(S.dims.bleed);
+  const key = Math.round(S.dims.h) + ',' + Math.round(S.dims.w);
+  $('#fPreset').value = [...$('#fPreset').options].some(o => o.value === key) ? key : '';
+}
+function readDims() {
+  const f = unitMM();
+  const n = (id, def) => { const v = parseFloat(String($(id).value).replace(',', '.')); return isFinite(v) && v >= 0 ? v * f : def; };
+  S.dims = { h: n('#fH', S.dims.h), w: n('#fW', S.dims.w), spine: n('#fS', S.dims.spine), bleed: n('#fB', S.dims.bleed) };
+  try { localStorage.setItem('bookthis.dims.mm', JSON.stringify(S.dims)); localStorage.setItem('bookthis.unit', S.unit); } catch (e) {}
+}
+/** Dimensiones de salida en píxeles a 300 DPI a partir de medidas en mm. */
+function calcPx(d) {
+  const k = PX_PER_MM, coverW = d.w * k, spine = d.spine * k, innerH = d.h * k, b = d.bleed * k, innerW = 2 * coverW + spine;
+  return { k, coverW, spine, innerW, innerH, b, bx: b, by: b, W: Math.round(innerW + 2 * b), H: Math.round(innerH + 2 * b) };
+}
+/** DPI efectivos que aporta un cuadrilátero de la imagen al ocupar (wPx × hPx) de salida. */
+function effDpi(q, wOut, hOut) { const [qw, qh] = quadSize(q); return Math.round(DPI * Math.min(qw / wOut, qh / hOut)); }
+function updateRectInfo() {
+  readDims(); const P = calcPx(S.dims), d = S.dims, f = unitMM();
+  const tw = (2 * d.w + d.spine + 2 * d.bleed) / f, th = (d.h + 2 * d.bleed) / f;
+  let html = `Desplegado: <b>${fmtNum(tw, 2)}×${fmtNum(th, 2)} ${S.unit}</b> → <b>${P.W}×${P.H} px</b> @ ${DPI} DPI`;
+  if (S.quad && !S.blank) {
+    const e = effDpi(S.quad, P.innerW, P.innerH);
+    html += e < DPI * 0.95 ? `<br><span class="bad">⚠ Resolución capturada insuficiente: ≈${e} DPI reales.</span> <span class="warn">Se ampliará con Lanczos4; para más nitidez acerca el móvil y haz más pasadas.</span>` : `<br>Detalle capturado ≈${e} DPI ✓`;
+  }
+  $('#rectInfo').innerHTML = html;
+}
+/** Warp de alta calidad: prefiltra con INTER_AREA si se reduce mucho, Lanczos4 al ampliar. */
+function hqWarp(srcMat, quadArr, dstArr, size, border) {
+  let im = srcMat, q = quadArr.slice(), own = false;
+  const qq = [[q[0], q[1]], [q[2], q[3]], [q[4], q[5]], [q[6], q[7]]], dd = [[dstArr[0], dstArr[1]], [dstArr[2], dstArr[3]], [dstArr[4], dstArr[5]], [dstArr[6], dstArr[7]]];
+  const [qw, qh] = quadSize(qq), [dw, dh] = quadSize(dd), f = Math.max(dw / qw, dh / qh);
+  if (f < 0.6) { // reducción fuerte → antialiasing previo
+    const r = Math.min(1, f * 1.25), sm = new cv.Mat();
+    cv.resize(srcMat, sm, new cv.Size(Math.round(srcMat.cols * r), Math.round(srcMat.rows * r)), 0, 0, cv.INTER_AREA);
+    im = sm; own = true; q = q.map(v => v * r);
+  }
+  const src = cv.matFromArray(4, 1, cv.CV_32FC2, q), dst = cv.matFromArray(4, 1, cv.CV_32FC2, dstArr);
+  const M = cv.getPerspectiveTransform(src, dst), out = new cv.Mat();
+  cv.warpPerspective(im, out, M, size, f > 1.02 ? cv.INTER_LANCZOS4 : cv.INTER_CUBIC, border, new cv.Scalar(0, 0, 0, 0));
+  src.delete(); dst.delete(); M.delete(); if (own) im.delete();
+  return out;
+}
+async function rectify() {
+  if (!S.cvReady || !S.quad) return;
+  readDims(); const P = calcPx(S.dims);
+  if (P.W * P.H > 80e6) { toast('Medidas demasiado grandes para la memoria del móvil', 3000, true); return; }
+  busy(true, 'Enderezando a 300 DPI…', 0.3, P.W + '×' + P.H + ' px · Lanczos4'); await frame();
+  try {
+    pushUndo();
+    const R = $('#resC'), b = P.b, eff = effDpi(S.quad, P.innerW, P.innerH);
+    const im = cv.imread(R);
+    const out = hqWarp(im, S.quad.flat(), [b, b, b + P.innerW, b, b + P.innerW, b + P.innerH, b, b + P.innerH], new cv.Size(P.W, P.H), cv.BORDER_REPLICATE);
+    im.delete();
+    { const d = out.data; for (let i = 3; i < d.length; i += 4) d[i] = 255; } // opaco
+    busy(true, 'Enderezando a 300 DPI…', 0.85); await frame();
+    R.width = P.W; R.height = P.H; cv.imshow(R, out); out.delete();
+    Object.assign(S, { rectified: true, blank: false, px: P, quad: null, crop: null, maskFull: null, lowRes: eff < DPI * 0.95 ? eff : null });
+    busy(false); S.zoom = 1; layoutStage(); setTab('clean');
+    if (S.lowRes) toast('⚠ Cubierta a 300 DPI, pero el detalle real es ≈' + eff + ' DPI: la imagen se ha ampliado. Para imprenta conviene volver a escanear más cerca.', 6500, true);
+    else toast('Cubierta plana a 300 DPI ✓ (≈' + eff + ' DPI reales)', 3000);
+  } catch (e) { busy(false); toast('Error al enderezar: ' + errMsg(e), 4000, true); }
+}
+
+/* =========================================================================
+   7) LIMPIEZA DE ETIQUETAS / PEGATINAS / REFLEJOS (Patch & De-sticker)
+      1. El usuario marca la etiqueta (pincel o rectángulo) → máscara.
+      2. Se alinea la fuente limpia con la cubierta: características del
+         resultado EXCLUYENDO la zona marcada → findHomography → warpPerspective.
+      3. Fusión solo en la máscara: seamlessClone (Poisson) si está disponible,
+         o máscara gaussiana + igualación de media/desviación de color.
+   ========================================================================= */
+function maskBBox() {
+  if (!S.maskFull) return null;
+  const m = S.maskFull, d = m.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, m.width, m.height).data;
+  let x0 = Infinity, y0 = Infinity, x1 = -1, y1 = -1;
+  for (let y = 0; y < m.height; y++) { const row = y * m.width; for (let x = 0; x < m.width; x++) if (d[(row + x) * 4 + 3] > 0) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; } }
+  return x1 < 0 ? null : { x0, y0, x1, y1 };
+}
+function maskROI(rx, ry, rw, rh) {
+  const d = S.maskFull.getContext('2d', { willReadFrequently: true }).getImageData(rx, ry, rw, rh).data;
+  const m = new cv.Mat(rh, rw, cv.CV_8UC1), md = m.data;
+  for (let i = 0; i < rw * rh; i++) md[i] = d[i * 4 + 3] > 0 ? 255 : 0;
+  return m;
+}
+/** Dilata la máscara y la suaviza con un desenfoque gaussiano → alfa 0..255. */
+function featherAlpha(mask8, grow, blur) {
+  const a = new cv.Mat(), k = cv.getStructuringElement(cv.MORPH_ELLIPSE, new cv.Size(2 * grow + 1, 2 * grow + 1));
+  cv.dilate(mask8, a, k); k.delete();
+  const ks = 2 * blur + 1; cv.GaussianBlur(a, a, new cv.Size(ks, ks), 0);
+  return a;
+}
+function renderPatchSrcs() {
+  const box = $('#patchSrcs'); box.innerHTML = '';
+  const add = (label, id, img, em) => {
+    const b = document.createElement('button'); b.className = 'src' + (img ? '' : ' auto') + (S.patchSel === id ? ' on' : '');
+    b.innerHTML = img ? `<img src="${img}" alt=""><em>${em}</em>` : label; b.onclick = () => { S.patchSel = id; renderPatchSrcs(); }; box.appendChild(b);
+  };
+  add('⚡ Auto (mejor fuente)', 'auto');
+  [...S.caps.filter(c => c.role === 'patch'), ...S.caps.filter(c => c.role !== 'patch')].forEach(c => add('', c.id, c.prevURL, (c.role === 'patch' ? '🩹' : c.section ? SEC_TAG[c.section] : '') + (S.caps.indexOf(c) + 1)));
+}
+async function applyPatch() {
+  if (!S.cvReady) return;
+  const bb = maskBBox(); if (!bb) { toast('Marca primero la etiqueta con 🖌️ o ▭'); setTool('paint'); return; }
+  const cands = S.patchSel === 'auto' ? [...S.caps.filter(c => c.role === 'patch'), ...S.caps.filter(c => c.role !== 'patch')] : S.caps.filter(c => c.id === S.patchSel);
+  if (!cands.length) { toast('No hay fuentes: haz una pasada extra o importa una imagen'); return; }
+  busy(true, 'Buscando la mejor fuente…', 0.05); await frame();
+  const R = $('#resC');
+  try {
+    /* -- Características del resultado fuera de la zona marcada -- */
+    const sr = Math.min(1, cfg.work * 1.3 / Math.max(R.width, R.height));
+    const rc = mk(R.width * sr, R.height * sr); rc.getContext('2d').drawImage(R, 0, 0, rc.width, rc.height);
+    const rm = cv.imread(rc);
+    const mc = mk(rc.width, rc.height); mc.getContext('2d').drawImage(S.maskFull, 0, 0, mc.width, mc.height);
+    const mm = cv.imread(mc), allow = new cv.Mat(); cv.cvtColor(mm, allow, cv.COLOR_RGBA2GRAY); mm.delete();
+    cv.threshold(allow, allow, 0, 255, cv.THRESH_BINARY);
+    const kk = cv.getStructuringElement(cv.MORPH_ELLIPSE, new cv.Size(21, 21)); cv.dilate(allow, allow, kk); kk.delete();
+    cv.bitwise_not(allow, allow);
+    const fr = features(rm, allow); rm.delete(); allow.delete(); closeImg(rc); closeImg(mc);
+
+    /* -- Alinear cada candidata y quedarse con la que cubre la zona con más inliers -- */
+    let best = null;
+    for (let i = 0; i < cands.length; i++) {
+      busy(true, 'Alineando fuente ' + (i + 1) + '/' + cands.length + '…', 0.1 + 0.5 * i / cands.length); await frame();
+      const sp = await smallFeatures(cands[i].blob, cfg.work * 1.3);
+      const m = matchH(sp.f, fr, 20); sp.f.des.delete();
+      if (!m) { closeImg(sp.img); continue; }
+      const H = M3.mul(M3.mul(M3.sc(1 / sr), m.H), M3.sc(sp.s));
+      const Hi = M3.inv(H); let inside = 0;
+      for (const p of [[bb.x0, bb.y0], [bb.x1, bb.y0], [bb.x1, bb.y1], [bb.x0, bb.y1], [(bb.x0 + bb.x1) / 2, (bb.y0 + bb.y1) / 2]]) { const q = M3.ap(Hi, p[0], p[1]); if (q[0] >= 0 && q[1] >= 0 && q[0] < sp.w && q[1] < sp.h) inside++; }
+      const score = inside * 1000 + m.inl;
+      if (!best || score > best.score) { if (best) closeImg(best.img); best = { H, img: sp.img, score, inl: m.inl, cap: cands[i] }; } else closeImg(sp.img);
+    }
+    fr.des.delete();
+    if (!best) { busy(false); toast('No se pudo alinear ninguna fuente. Captura la zona limpia con más contexto alrededor, o usa ✨ Rellenar.', 5200, true); return; }
+
+    /* -- Deformar la fuente sobre el ROI de la etiqueta -- */
+    busy(true, 'Fusionando parche…', 0.7); await frame();
+    const pad = Math.round(Math.max(40, 0.04 * Math.max(R.width, R.height)));
+    const rx = clamp(bb.x0 - pad, 0, R.width), ry = clamp(bb.y0 - pad, 0, R.height);
+    const rw = clamp(bb.x1 + pad, 0, R.width) - rx, rh = clamp(bb.y1 + pad, 0, R.height) - ry;
+    const warped = warpInto(best.img, best.H, rx, ry, rw, rh, cv.INTER_CUBIC); closeImg(best.img);
+    const m8 = maskROI(rx, ry, rw, rh);
+    const grow = Math.max(4, Math.round(pad * 0.15)), blur = Math.max(4, Math.round(pad * 0.25));
+    pushUndo();
+    const ctx = R.getContext('2d', { willReadFrequently: true }), img = ctx.getImageData(rx, ry, rw, rh);
+
+    // Cobertura: ¿la fuente tiene píxeles válidos en toda la máscara (dilatada)?
+    const kd = cv.getStructuringElement(cv.MORPH_ELLIPSE, new cv.Size(2 * grow + 1, 2 * grow + 1)), mD = new cv.Mat(); cv.dilate(m8, mD, kd); kd.delete();
+    let miss = 0, tot = 0; { const wd = warped.data, md = mD.data; for (let i = 0; i < rw * rh; i++) if (md[i]) { tot++; if (wd[i * 4 + 3] < 255) miss++; } }
+    const canPoisson = typeof cv.seamlessClone === 'function' && miss === 0 && rw * rh <= 4e6;
+    const usePoisson = cfg.blend === 'poisson' ? canPoisson : cfg.blend === 'auto' ? canPoisson : false;
+    let method;
+
+    if (usePoisson) {
+      /* --- seamlessClone (Poisson): iguala iluminación tomando el borde de la cubierta --- */
+      const srcRGB = new cv.Mat(), dstRGBA = cv.matFromImageData(img), dstRGB = new cv.Mat(), out = new cv.Mat();
+      cv.cvtColor(warped, srcRGB, cv.COLOR_RGBA2RGB); cv.cvtColor(dstRGBA, dstRGB, cv.COLOR_RGBA2RGB);
+      const br = cv.boundingRect(mD), center = new cv.Point(br.x + Math.floor(br.width / 2), br.y + Math.floor(br.height / 2));
+      cv.seamlessClone(srcRGB, dstRGB, mD, center, out, cv.NORMAL_CLONE);
+      const od = img.data, ud = out.data, md = mD.data;
+      for (let i = 0; i < rw * rh; i++) if (md[i]) { const i4 = i * 4, j3 = i * 3; od[i4] = ud[j3]; od[i4 + 1] = ud[j3 + 1]; od[i4 + 2] = ud[j3 + 2]; }
+      [srcRGB, dstRGBA, dstRGB, out].forEach(m => m.delete());
+      method = 'seamlessClone';
+    } else {
+      /* --- Máscara gaussiana + igualación de color en un anillo alrededor de la etiqueta --- */
+      const alpha = featherAlpha(m8, grow, blur), ring = new cv.Mat();
+      const k2 = cv.getStructuringElement(cv.MORPH_ELLIPSE, new cv.Size(2 * (grow + blur) + 31, 2 * (grow + blur) + 31));
+      cv.dilate(m8, ring, k2); k2.delete();
+      const od = img.data, wd = warped.data, ad = alpha.data, rd = ring.data, N = rw * rh;
+      const st = new Float64Array(12); let cnt = 0;
+      for (let i = 0; i < N; i++) {
+        if (!rd[i] || ad[i] > 8 || wd[i * 4 + 3] < 255) continue; const i4 = i * 4; cnt++;
+        for (let c = 0; c < 3; c++) { const o = od[i4 + c], p = wd[i4 + c]; st[c] += o; st[3 + c] += o * o; st[6 + c] += p; st[9 + c] += p * p; }
+      }
+      const A = [1, 1, 1], B = [0, 0, 0];
+      if (cnt > 200) for (let c = 0; c < 3; c++) {
+        const mo = st[c] / cnt, mp = st[6 + c] / cnt;
+        const so = Math.sqrt(Math.max(1, st[3 + c] / cnt - mo * mo)), sp = Math.sqrt(Math.max(1, st[9 + c] / cnt - mp * mp));
+        A[c] = clamp(so / sp, 0.6, 1.6); B[c] = mo - A[c] * mp;
+      }
+      for (let i = 0; i < N; i++) {
+        const a0 = ad[i]; if (!a0) continue; const i4 = i * 4, va = wd[i4 + 3]; if (!va) continue;
+        const a = a0 / 255 * (va / 255), ia = 1 - a;
+        od[i4] = od[i4] * ia + (wd[i4] * A[0] + B[0]) * a;
+        od[i4 + 1] = od[i4 + 1] * ia + (wd[i4 + 1] * A[1] + B[1]) * a;
+        od[i4 + 2] = od[i4 + 2] * ia + (wd[i4 + 2] * A[2] + B[2]) * a;
+      }
+      alpha.delete(); ring.delete();
+      method = 'máscara gaussiana';
+    }
+    ctx.putImageData(img, rx, ry);
+    warped.delete(); m8.delete(); mD.delete();
+    clearMask(); busy(false); layoutStage();
+    const n = S.caps.indexOf(best.cap) + 1;
+    if (miss / Math.max(1, tot) > 0.02) toast('Parche parcial desde la captura ' + n + ': la fuente no cubría toda la zona. Marca lo que falte y usa otra fuente o ✨ Rellenar.', 5200, true);
+    else toast('Zona sustituida con la captura ' + n + ' (' + best.inl + ' puntos · ' + method + ') ✓', 3800);
+  } catch (e) { busy(false); toast('Error en el parche: ' + errMsg(e), 4500, true); }
+}
+/** Relleno sin fuente (pegatinas pequeñas sobre fondo liso): cv.inpaint TELEA o difusión en JS. */
+async function inpaintFill() {
+  if (!S.cvReady) return;
+  const bb = maskBBox(); if (!bb) { toast('Marca primero la zona con 🖌️ o ▭'); setTool('paint'); return; }
+  busy(true, 'Rellenando zona…', 0.3); await frame();
+  try {
+    const R = $('#resC'), pad = 30;
+    const rx = clamp(bb.x0 - pad, 0, R.width), ry = clamp(bb.y0 - pad, 0, R.height), rw = clamp(bb.x1 + pad, 0, R.width) - rx, rh = clamp(bb.y1 + pad, 0, R.height) - ry;
+    const ctx = R.getContext('2d', { willReadFrequently: true }), img = ctx.getImageData(rx, ry, rw, rh);
+    const f = Math.min(1, Math.sqrt(1.2e6 / (rw * rh))), sw = Math.max(2, Math.round(rw * f)), sh = Math.max(2, Math.round(rh * f));
+    const full = cv.matFromImageData(img), rgb = new cv.Mat(); cv.cvtColor(full, rgb, cv.COLOR_RGBA2RGB);
+    const m8 = maskROI(rx, ry, rw, rh); const k = cv.Mat.ones(5, 5, cv.CV_8U); cv.dilate(m8, m8, k); k.delete();
+    const sRgb = new cv.Mat(), sM = new cv.Mat(); cv.resize(rgb, sRgb, new cv.Size(sw, sh), 0, 0, cv.INTER_AREA); cv.resize(m8, sM, new cv.Size(sw, sh), 0, 0, cv.INTER_NEAREST);
+    const filled = new cv.Mat();
+    if (typeof cv.inpaint === 'function') cv.inpaint(sRgb, sM, filled, 6, cv.INPAINT_TELEA);
+    else { sRgb.copyTo(filled); diffuse(filled.data, sM.data, sw, sh); }
+    const up = new cv.Mat(); cv.resize(filled, up, new cv.Size(rw, rh), 0, 0, cv.INTER_CUBIC);
+    const alpha = featherAlpha(m8, 2, 3);
+    pushUndo();
+    const od = img.data, ud = up.data, ad = alpha.data;
+    for (let i = 0, N = rw * rh; i < N; i++) { const a = ad[i] / 255; if (!a) continue; const i4 = i * 4, j3 = i * 3, ia = 1 - a; od[i4] = od[i4] * ia + ud[j3] * a; od[i4 + 1] = od[i4 + 1] * ia + ud[j3 + 1] * a; od[i4 + 2] = od[i4 + 2] * ia + ud[j3 + 2] * a; }
+    ctx.putImageData(img, rx, ry);
+    [full, rgb, m8, sRgb, sM, filled, up, alpha].forEach(m => m.delete());
+    clearMask(); busy(false); layoutStage();
+    toast('Zona rellenada. Para etiquetas sobre texto o ilustración usa mejor una pasada extra.', 3500);
+  } catch (e) { busy(false); toast('Error al rellenar: ' + errMsg(e), 4500, true); }
+}
+function diffuse(d, m, w, h) { // respaldo si la build de OpenCV.js no trae cv.inpaint
+  const buf = new Float32Array(w * h * 3); for (let i = 0; i < w * h * 3; i++) buf[i] = d[i];
+  for (let it = 0; it < 400; it++) for (let y = 1; y < h - 1; y++) for (let x = 1; x < w - 1; x++) {
+    const k = y * w + x; if (!m[k]) continue;
+    for (let c = 0; c < 3; c++) buf[k * 3 + c] = (buf[(k - 1) * 3 + c] + buf[(k + 1) * 3 + c] + buf[(k - w) * 3 + c] + buf[(k + w) * 3 + c]) / 4;
+  }
+  for (let i = 0; i < w * h * 3; i++) d[i] = buf[i];
+}
+
+/* =========================================================================
+   8) ENSAMBLAJE POR SECCIONES (modo alternativo de seguridad)
+      Cada zona [Contraportada] | [Lomo] | [Portada] recibe una imagen
+      (captura, galería o URL). Con 4 esquinas → perspectiva manual exacta.
+      Sin esquinas → alineación automática con el escaneo enderezado si
+      existe, o ajuste al rectángulo de la zona.
+   ========================================================================= */
+function renderSlots() {
+  const box = $('#secSlots'); box.innerHTML = '';
+  for (const key of SEC_KEYS) {
+    const sl = S.slots[key], cap = sl && capById(sl.capId);
+    const b = document.createElement('button'); b.className = 'slot' + (cap ? ' set' : '');
+    b.innerHTML = (cap ? `<img src="${cap.prevURL}" alt="">` : '<i>＋</i>') +
+      `<span><b>${SEC_NAME[key]}</b><small>${!cap ? 'Sin imagen' : sl.quad ? 'Esquinas ✓' : 'Automático'}</small></span>`;
+    b.onclick = () => openSlot(key); box.appendChild(b);
+  }
+  const any = SEC_KEYS.some(k => S.slots[k] && capById(S.slots[k].capId));
+  $('#bCompose').disabled = !any;
+  const P = calcPx(S.dims);
+  $('#secInfo').innerHTML = (any ? 'Toca una zona para cambiar la imagen o ajustar sus 4 esquinas (recorte y perspectiva). ' : 'Asigna a cada zona una captura, una foto de galería o una imagen por URL. ') +
+    `Lienzo: <b>${P.W}×${P.H} px</b> (medidas de la pestaña Enderezar)` +
+    (S.rectified && !S.blank && S.px && S.px.W === P.W && S.px.H === P.H ? ' · se compondrá sobre el escaneo actual.' : ' · se compondrá sobre un lienzo blanco.');
+}
+function openSlot(key) {
+  S.slotKey = key; $('#slotT').textContent = SEC_NAME[key];
+  const list = $('#slotList'); list.innerHTML = '';
+  const cur = S.slots[key];
+  S.caps.forEach((c, i) => {
+    const b = document.createElement('button'); b.className = 'src' + (cur && cur.capId === c.id ? ' on' : '');
+    b.innerHTML = `<img src="${c.prevURL}" alt=""><em>${c.section ? SEC_TAG[c.section] : ''}${i + 1}</em>`;
+    b.onclick = () => { S.slots[key] = { capId: c.id, quad: null }; $('#dSlot').close(); renderSlots(); editSlot(key); };
+    list.appendChild(b);
+  });
+  if (!S.caps.length) list.innerHTML = '<div class="info">Aún no hay capturas: importa desde galería o URL.</div>';
+  $('#slotEdit').disabled = $('#slotAuto').disabled = $('#slotClear').disabled = !cur;
+  $('#dSlot').showModal();
+}
+/** Abre el editor de 4 esquinas mostrando la imagen fuente de la zona. */
+async function editSlot(key) {
+  const sl = S.slots[key], cap = sl && capById(sl.capId); if (!cap) return;
+  busy(true, 'Abriendo imagen…', 0.4); await frame();
+  const { c, s } = await loadCapped(cap.blob, 16e6), sc = $('#secC');
+  sc.width = c.width; sc.height = c.height; sc.getContext('2d').drawImage(c, 0, 0); closeImg(c);
+  S.seScale = s; S.secEdit = key; S.view = 'section';
+  S.seQuad = sl.quad ? sl.quad.map(p => [p[0] * s, p[1] * s]) : (detectQuad(sc) || insetQuad(sc, 0));
+  busy(false); showView(); S.zoom = 1; layoutStage(); updateOvMode(); updateSeInfo();
+}
+function updateSeInfo() {
+  if (!S.secEdit) return;
+  const P = calcPx(S.dims), r = secRects(P)[S.secEdit], e = effDpi(S.seQuad.map(p => [p[0] / S.seScale, p[1] / S.seScale]), r.w, r.h);
+  $('#sTitle').textContent = 'Esquinas · ' + SEC_NAME[S.secEdit];
+  $('#seInfo').innerHTML = `Arrastra los puntos 1-2-3-4 a las esquinas de la <b>${SEC_NAME[S.secEdit].toLowerCase()}</b> (borde verde = arriba). ` +
+    (e < DPI * 0.95 ? `<span class="bad">≈${e} DPI reales: se ampliará.</span>` : `≈${e} DPI reales ✓`);
+}
+function exitSectionEdit() { S.view = 'result'; S.secEdit = null; S.seQuad = null; closeImg($('#secC')); showView(); layoutStage(); updateOvMode(); $('#sTitle').textContent = 'Ensamblaje por secciones'; }
+
+/** Coloca una zona en el lienzo enderezado. Devuelve {msg, eff}. */
+async function placeSlot(key, canAlign) {
+  const sl = S.slots[key], cap = capById(sl.capId), P = S.px, R = $('#resC'), sec = secRects()[key];
+  // Región de destino: la zona + sangrado en los bordes exteriores del libro
+  let tx = sec.x, tw = sec.w; const ty = 0, th = R.height;
+  if (key === 'back') { tx = 0; tw = sec.x + sec.w; }
+  if (key === 'front') tw = R.width - sec.x;
+  tx = Math.max(0, Math.floor(tx)); tw = Math.min(R.width - tx, Math.ceil(tw));
+  const { c, s, w, h } = await loadCapped(cap.blob, 24e6);
+  let H = null, how, border = cv.BORDER_REPLICATE, eff = null, warped;
+
+  if (sl.quad) { /* --- Perspectiva manual por 4 esquinas (con Lanczos4) --- */
+    const q = sl.quad.map(p => [p[0] * s, p[1] * s]);
+    eff = effDpi(sl.quad, sec.w, sec.h);
+    const im = cv.imread(c);
+    const dstPts = [sec.x - tx, sec.y - ty, sec.x + sec.w - tx, sec.y - ty, sec.x + sec.w - tx, sec.y + sec.h - ty, sec.x - tx, sec.y + sec.h - ty];
+    warped = hqWarp(im, q.flat(), dstPts, new cv.Size(tw, th), cv.BORDER_REPLICATE); im.delete();
+    how = 'por esquinas';
+  } else {
+    if (canAlign) { /* --- Alineación automática con el escaneo --- */
+      const ex = sec.w * 0.06, cx = Math.max(0, Math.round(sec.x - ex)), cy = Math.max(0, Math.round(sec.y - ex));
+      const cw = Math.min(R.width - cx, Math.round(sec.w + 2 * ex)), ch = Math.min(R.height - cy, Math.round(sec.h + 2 * ex));
+      const sr = Math.min(1, cfg.work * 1.3 / Math.max(cw, ch)), cc = mk(cw * sr, ch * sr);
+      cc.getContext('2d').drawImage(R, cx, cy, cw, ch, 0, 0, cc.width, cc.height);
+      const cm = cv.imread(cc), fr = features(cm); cm.delete(); closeImg(cc);
+      const sp = await smallFeatures(c, cfg.work * 1.3);
+      const m = matchH(sp.f, fr, 25); sp.f.des.delete(); fr.des.delete();
+      if (m) { H = M3.mul(M3.tr(cx, cy), M3.mul(M3.mul(M3.sc(1 / sr), m.H), M3.sc(sp.s))); how = 'alineada (' + m.inl + ' pts)'; border = cv.BORDER_CONSTANT; }
+    }
+    if (!H) { /* --- Ajuste al rectángulo (estiramiento) --- */
+      H = [sec.w / c.width, 0, sec.x, 0, sec.h / c.height, sec.y, 0, 0, 1]; how = 'ajustada al rectángulo';
+      eff = Math.round(DPI * Math.min(w / sec.w, h / sec.h));
+    }
+    const up = Math.max(sec.w / c.width, sec.h / c.height) > 1.02;
+    warped = warpInto(c, H, tx, ty, tw, th, up ? cv.INTER_LANCZOS4 : cv.INTER_CUBIC, border);
+  }
+  closeImg(c);
+  // Fusión: fundido de ~0,6 mm solo en los bordes internos (contra el lomo)
+  const ctx = R.getContext('2d', { willReadFrequently: true }), img = ctx.getImageData(tx, ty, tw, th), od = img.data, wd = warped.data;
+  const fe = Math.max(3, Math.round(P.k * 0.6));
+  const innerL = key === 'back' ? -1 : Math.round(sec.x - tx), innerR = key === 'front' ? -1 : Math.round(sec.x + sec.w - tx);
+  for (let y = 0; y < th; y++) for (let x = 0; x < tw; x++) {
+    const i4 = (y * tw + x) * 4, va = wd[i4 + 3]; if (!va) continue;
+    let a = va / 255;
+    if (innerL >= 0) a *= clamp((x - innerL) / fe + 0.5, 0, 1);
+    if (innerR >= 0) a *= clamp((innerR - x) / fe + 0.5, 0, 1);
+    if (a <= 0) continue; const ia = 1 - a;
+    od[i4] = od[i4] * ia + wd[i4] * a; od[i4 + 1] = od[i4 + 1] * ia + wd[i4 + 1] * a; od[i4 + 2] = od[i4 + 2] * ia + wd[i4 + 2] * a;
+  }
+  ctx.putImageData(img, tx, ty); warped.delete();
+  return { msg: SEC_NAME[key] + ' ' + how, eff };
+}
+async function composeSections() {
+  if (!S.cvReady) { toast('El motor de visión aún se está cargando…'); return; }
+  readDims(); const P = calcPx(S.dims);
+  const keys = SEC_KEYS.filter(k => S.slots[k] && capById(S.slots[k].capId)); if (!keys.length) return;
+  const R = $('#resC');
+  const onScan = S.rectified && !S.blank && S.px && S.px.W === P.W && S.px.H === P.H; // reutilizar escaneo enderezado
+  if (S.hasResult) pushUndo();
+  if (!onScan) { R.width = P.W; R.height = P.H; const x = R.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, P.W, P.H); S.px = P; }
+  const msgs = [], effs = [];
+  try {
+    for (let i = 0; i < keys.length; i++) {
+      busy(true, 'Componiendo ' + SEC_NAME[keys[i]] + '…', i / keys.length, P.W + '×' + P.H + ' px'); await frame();
+      const r = await placeSlot(keys[i], onScan); msgs.push(r.msg); if (r.eff) effs.push(r.eff);
+    }
+    const minEff = effs.length ? Math.min(...effs) : null;
+    Object.assign(S, { hasResult: true, blank: false, rectified: true, maskFull: null, crop: null, lowRes: minEff && minEff < DPI * 0.95 ? minEff : S.lowRes });
+    busy(false); layoutStage(); renderSlots();
+    toast(msgs.join(' · ') + (minEff && minEff < DPI * 0.95 ? ' · ⚠ ≈' + minEff + ' DPI reales (ampliada)' : ''), 5200, !!(minEff && minEff < DPI * 0.95));
+  } catch (e) { busy(false); layoutStage(); toast('Error al componer: ' + errMsg(e), 4500, true); }
+}
+
+/* =========================================================================
+   9) RECORTE FINAL (eliminar bordes de la mesa)
+   ========================================================================= */
+function cropPreset(kind) {
+  const R = $('#resC'), P = S.px;
+  if (kind === 'cover' && P) S.crop = { x0: P.bx, y0: P.by, x1: P.bx + P.innerW, y1: P.by + P.innerH };
+  else if (kind === 'bleed' && P) S.crop = { x0: P.bx - P.b, y0: P.by - P.b, x1: P.bx + P.innerW + P.b, y1: P.by + P.innerH + P.b };
+  else if (kind === 'detect') {
+    const q = detectQuad(R); if (!q) { toast('No se detectaron bordes claros'); return; }
+    S.crop = { x0: Math.min(...q.map(p => p[0])), y0: Math.min(...q.map(p => p[1])), x1: Math.max(...q.map(p => p[0])), y1: Math.max(...q.map(p => p[1])) };
+  } else S.crop = { x0: 0, y0: 0, x1: R.width, y1: R.height };
+  normCrop(); updateOvMode(); drawOverlay(); updateCropInfo();
+}
+function updateCropInfo() {
+  if (!S.crop) return; const c = S.crop, w = Math.round(c.x1 - c.x0), h = Math.round(c.y1 - c.y0);
+  $('#cropInfo').innerHTML = `Recorte: <b>${w}×${h} px</b>` + (S.rectified ? ` = ${fmtNum(w / PX_PER_MM / unitMM(), 2)}×${fmtNum(h / PX_PER_MM / unitMM(), 2)} ${S.unit} a 300 DPI` : ' (aún sin enderezar)') + '. Arrastra las esquinas o el interior.';
+  $('#crCover').disabled = $('#crBleed').disabled = !S.px;
+}
+function applyCrop() {
+  normCrop(); const R = $('#resC'), c = S.crop;
+  const x0 = Math.round(c.x0), y0 = Math.round(c.y0), w = Math.round(c.x1 - c.x0), h = Math.round(c.y1 - c.y0);
+  if (w < 10 || h < 10) { toast('Recorte demasiado pequeño'); return; }
+  pushUndo();
+  const t = mk(w, h); t.getContext('2d').drawImage(R, x0, y0, w, h, 0, 0, w, h);
+  R.width = w; R.height = h; R.getContext('2d').drawImage(t, 0, 0); closeImg(t);
+  if (S.px) S.px = Object.assign({}, S.px, { bx: S.px.bx - x0, by: S.px.by - y0, W: w, H: h }); // las guías siguen en su sitio
+  S.maskFull = null; S.crop = null; S.zoom = 1; layoutStage(); cropPreset('all'); toast('Recortado a ' + w + '×' + h + ' px');
+}
+
+/* =========================================================================
+   10) IMPORTACIÓN: GALERÍA / FOTOS Y URL (con gestión de CORS)
+   ========================================================================= */
+function openImport(dest) {
+  $('#impDest').value = dest || 'scan';
+  $('#impErr').hidden = true; $('#impUrl').value = ''; $('#dImport').showModal();
+}
+async function handleImported(blob, src) {
+  const dest = $('#impDest').value;
+  const section = SEC_KEYS.includes(dest) ? dest : null;
+  const role = dest === 'patch' ? 'patch' : 'scan';
+  const it = await addCapture(blob, src, role, section);
+  if (role === 'patch') S.patchSel = it.id;
+  if (section) S.slots[section] = { capId: it.id, quad: null };
+  return it;
+}
+$('#file').addEventListener('change', async e => {
+  const files = [...e.target.files]; e.target.value = ''; if (!files.length) return;
+  $('#dImport').close(); busy(true, 'Importando imágenes…', 0);
+  let ok = 0;
+  const dest = $('#impDest').value, list = SEC_KEYS.includes(dest) ? files.slice(0, 1) : files; // una imagen por sección
+  for (let i = 0; i < list.length; i++) {
+    busy(true, 'Importando imágenes…', i / list.length, list[i].name);
+    try { await handleImported(list[i], 'gal'); ok++; } catch (err) { console.warn(err); }
+  }
+  busy(false); toast(ok + ' imagen(es) importada(s)' + (ok < list.length ? ' · ' + (list.length - ok) + ' no se pudieron leer' : ''));
+  afterImport();
+});
+function afterImport() {
+  const dest = $('#impDest').value;
+  if (!$('#sheet').hidden) { renderPatchSrcs(); renderSlots(); if (SEC_KEYS.includes(dest) && S.tab === 'sec') toast(SEC_NAME[dest] + ' asignada · toca la zona para ajustar sus esquinas', 3200); }
+  else if (SEC_KEYS.includes(dest)) toast(SEC_NAME[dest] + ' asignada · abre Editar › Secciones', 3200);
+}
+/** Descarga una imagen remota sin "contaminar" el canvas. Lanza err.cors si el servidor lo impide. */
+async function fetchUrlImage(url) {
+  try { // 1) fetch CORS → blob
+    const r = await fetch(url, { mode: 'cors', credentials: 'omit', referrerPolicy: 'no-referrer' });
+    if (!r.ok) throw Object.assign(new Error('HTTP ' + r.status), { http: true });
+    const b = await r.blob();
+    if (b.type && !b.type.startsWith('image/')) throw Object.assign(new Error('La URL no devuelve una imagen (' + b.type + ')'), { http: true });
+    return b;
+  } catch (e1) {
+    if (e1.http) throw e1;
+    // 2) <img crossOrigin="anonymous"> + prueba de lectura de píxeles
+    const b = await new Promise(res => {
+      const im = new Image(); im.crossOrigin = 'anonymous'; im.referrerPolicy = 'no-referrer';
+      im.onload = () => { try { const c = mk(im.naturalWidth, im.naturalHeight), x = c.getContext('2d'); x.drawImage(im, 0, 0); x.getImageData(0, 0, 1, 1); c.toBlob(bb => res(bb), 'image/png'); } catch (_) { res(null); } };
+      im.onerror = () => res(null); im.src = url;
+    });
+    if (b) return b;
+    throw Object.assign(new Error('CORS'), { cors: true });
+  }
+}
+async function importUrl() {
+  const url = $('#impUrl').value.trim(), box = $('#impErr'); box.hidden = true;
+  if (!/^https?:\/\//i.test(url)) { box.hidden = false; box.textContent = 'Introduce una URL completa que empiece por https://'; return; }
+  $('#impUrlGo').disabled = true; $('#impUrlGo').textContent = 'Descargando…';
+  try {
+    const blob = await fetchUrlImage(url);
+    await handleImported(blob, 'url');
+    $('#dImport').close(); toast('Imagen importada desde URL ✓'); afterImport();
+  } catch (e) {
+    box.hidden = false;
+    const safe = url.replace(/"/g, '%22').replace(/</g, '%3C');
+    box.innerHTML = e.cors
+      ? `<b>El servidor bloquea la lectura de píxeles (CORS).</b><br>Por seguridad, el navegador no deja a Book this usar esa imagen directamente. Descárgala a mano:<br>1. <a href="${safe}" target="_blank" rel="noopener noreferrer" download>Abrir la imagen</a>, mantenla pulsada › «Descargar imagen».<br>2. Vuelve y pulsa «Elegir de Galería / Fotos» con el mismo destino.`
+      : 'No se pudo descargar la imagen: ' + (e.message || e);
+  } finally { $('#impUrlGo').disabled = false; $('#impUrlGo').textContent = 'Importar desde URL'; }
+}
+
+/* =========================================================================
+   11) EXPORTACIÓN CON METADATOS 300 DPI (a nivel de bytes)
+       PNG : chunk pHYs = 11811 px/m (300 DPI), unidad = metro. Se actualiza
+             si ya existe; si no, se inserta justo tras IHDR. CRC32 recalculado.
+       JPEG: cabecera JFIF APP0 → unidades = DPI (1), densidad 300×300.
+   ========================================================================= */
+const CRC_T = (() => { const t = new Uint32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
+function crc32(u8) { let c = 0xffffffff; for (let i = 0; i < u8.length; i++) c = CRC_T[(c ^ u8[i]) & 255] ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0; }
+function pngSetDpi(buf, dpi) {
+  const u = new Uint8Array(buf), dv = new DataView(u.buffer, u.byteOffset, u.byteLength);
+  const ppm = Math.round(dpi / 0.0254); // 300 DPI → 11811 px/m
+  // ¿Existe ya un pHYs (antes de IDAT)? → actualizarlo en su sitio
+  let p = 8;
+  while (p + 12 <= u.length) {
+    const len = dv.getUint32(p), type = String.fromCharCode(u[p + 4], u[p + 5], u[p + 6], u[p + 7]);
+    if (type === 'pHYs' && len === 9) {
+      dv.setUint32(p + 8, ppm); dv.setUint32(p + 12, ppm); u[p + 16] = 1;
+      dv.setUint32(p + 17, crc32(u.subarray(p + 4, p + 17)));
+      return u;
+    }
+    if (type === 'IDAT' || type === 'IEND') break;
+    p += 12 + len;
+  }
+  // Insertar tras IHDR (firma 8 bytes + IHDR 25 bytes = offset 33)
+  const chunk = new Uint8Array(21), cv2 = new DataView(chunk.buffer);
+  cv2.setUint32(0, 9); chunk.set([0x70, 0x48, 0x59, 0x73], 4); // "pHYs"
+  cv2.setUint32(8, ppm); cv2.setUint32(12, ppm); chunk[16] = 1;
+  cv2.setUint32(17, crc32(chunk.subarray(4, 17)));
+  const at = 33, out = new Uint8Array(u.length + 21);
+  out.set(u.subarray(0, at)); out.set(chunk, at); out.set(u.subarray(at), at + 21);
+  return out;
+}
+function jpegSetDpi(buf, dpi) {
+  const u = new Uint8Array(buf);
+  // SOI(FFD8) + APP0(FFE0) + len(2) + "JFIF\0" + versión(2) + unidades(1) + Xdens(2) + Ydens(2)
+  if (u[2] === 0xFF && u[3] === 0xE0 && u[6] === 0x4A && u[7] === 0x46 && u[8] === 0x49 && u[9] === 0x46 && u[10] === 0) {
+    u[13] = 1; u[14] = dpi >> 8; u[15] = dpi & 255; u[16] = dpi >> 8; u[17] = dpi & 255; return u;
+  }
+  const app0 = new Uint8Array([0xFF, 0xE0, 0, 16, 0x4A, 0x46, 0x49, 0x46, 0, 1, 1, 1, dpi >> 8, dpi & 255, dpi >> 8, dpi & 255, 0, 0]);
+  const out = new Uint8Array(u.length + app0.length); out.set(u.subarray(0, 2)); out.set(app0, 2); out.set(u.subarray(2), 2 + app0.length); return out;
+}
+function updateExpInfo() {
+  const R = $('#resC'), f = unitMM();
+  $$('[data-fmt]').forEach(b => b.classList.toggle('on', b.dataset.fmt === cfg.fmt));
+  $('#jpgQ').value = String(cfg.jpgQ); $('#jpgQ').hidden = cfg.fmt !== 'jpg';
+  let html = `<b>${R.width}×${R.height} px</b> · ${fmtNum(R.width / PX_PER_MM / f, 2)}×${fmtNum(R.height / PX_PER_MM / f, 2)} ${S.unit} a ${DPI} DPI`;
+  html += S.blank ? ' · <span class="warn">lienzo vacío: compón las secciones primero</span>' : S.rectified ? ' · plana y a escala ✓' : ' · <span class="warn">sin enderezar: el tamaño físico no corresponde al libro</span>';
+  if (S.lowRes) html += `<br><span class="bad">⚠ Resolución nativa insuficiente: ≈${S.lowRes} DPI reales ampliados a 300.</span>`;
+  html += `<br>Archivo: ${FILE_BASE}.${cfg.fmt} · metadatos ${cfg.fmt === 'png' ? 'pHYs 11811 px/m' : 'JFIF 300×300 DPI'}`;
+  $('#expInfo').innerHTML = html;
+  $('#bShare').disabled = !navigator.canShare;
+}
+async function buildFile() {
+  const R = $('#resC'), png = cfg.fmt === 'png';
+  let c = R;
+  if (!png) { c = mk(R.width, R.height); const x = c.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height); x.drawImage(R, 0, 0); }
+  const blob = await toBlob(c, png ? 'image/png' : 'image/jpeg', clamp(cfg.jpgQ, 0.98, 1));
+  if (c !== R) closeImg(c);
+  const buf = await blob.arrayBuffer();
+  const data = png ? pngSetDpi(buf, DPI) : jpegSetDpi(buf, DPI);
+  return new File([data], FILE_BASE + '.' + cfg.fmt, { type: png ? 'image/png' : 'image/jpeg' });
+}
+async function download() {
+  busy(true, 'Codificando ' + cfg.fmt.toUpperCase() + ' a 300 DPI…', 0.5); await frame();
+  try {
+    const f = await buildFile(), url = URL.createObjectURL(f);
+    const a = document.createElement('a'); a.href = url; a.download = f.name; document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+    busy(false); toast('Descargado: ' + f.name + ' (' + fmtNum(f.size / 1048576) + ' MB)' + (S.lowRes ? ' · ⚠ ≈' + S.lowRes + ' DPI reales' : ''), 3500, !!S.lowRes);
+  } catch (e) { busy(false); toast('Error al exportar: ' + errMsg(e), 4000, true); }
+}
+async function share() {
+  busy(true, 'Preparando archivo…', 0.5); await frame();
+  try {
+    const f = await buildFile(); busy(false);
+    if (navigator.canShare && navigator.canShare({ files: [f] })) await navigator.share({ files: [f], title: 'Book this · cubierta 300 DPI' });
+    else toast('Este dispositivo no permite compartir archivos: usa Descargar');
+  } catch (e) { busy(false); if (e.name !== 'AbortError') toast('No se pudo compartir: ' + errMsg(e), 3500, true); }
+}
+
+/* =========================================================================
+   12) AJUSTES, EVENTOS Y ARRANQUE
+   ========================================================================= */
+function openCfg() {
+  $('#cDet').value = cfg.detector; $('#cWork').value = String(cfg.work); $('#cMax').value = String(cfg.maxMP); $('#cInt').value = String(cfg.interval);
+  $('#cHq').checked = cfg.hq; $('#cGhost').checked = cfg.ghost; $('#cGrid').checked = cfg.grid; $('#dCfg').showModal();
+}
+$('#cfgClose').onclick = () => {
+  cfg.detector = $('#cDet').value; cfg.work = +$('#cWork').value; cfg.maxMP = +$('#cMax').value; cfg.interval = +$('#cInt').value;
+  cfg.hq = $('#cHq').checked; cfg.ghost = $('#cGhost').checked; cfg.grid = $('#cGrid').checked;
+  saveCfg(); $('#dCfg').close(); setMode(S.mode);
+};
+
+/* ---- Cámara ---- */
+$('#shutter').onclick = () => { if (S.mode === 'sweep') { S.sweep ? stopSweep() : startSweep(); return; } shoot(false); };
+$('#bMode').onclick = () => setMode(S.mode === 'manual' ? 'sweep' : 'manual');
+$('#modeChip').onclick = () => setMode(S.mode === 'manual' ? 'sweep' : S.mode === 'sweep' ? 'patch' : 'manual');
+$('#bTorch').onclick = () => setTorch(!S.torch);
+$('#bLock').onclick = toggleLock;
+$('#bImport').onclick = () => openImport(S.mode === 'patch' ? 'patch' : 'scan');
+$('#bDir').onclick = () => {
+  cfg.dir = DIRS[(DIRS.indexOf(cfg.dir) + 1) % DIRS.length]; saveCfg();
+  $('#bDir').firstChild.textContent = DIR_ICON[cfg.dir]; drawGhost();
+  toast({ down: 'Barrido de arriba a abajo', up: 'Barrido de abajo a arriba', right: 'Barrido de izquierda a derecha', left: 'Barrido de derecha a izquierda' }[cfg.dir]);
+};
+$('#bRes').onclick = () => openSheet();
+$('#bStitch').onclick = () => {
+  if (S.mode === 'patch' && S.returnPatch) { S.returnPatch = false; setMode('manual'); openSheet('clean'); return; }
+  runStitch();
+};
+/* ---- Importación ---- */
+$('#impGal').onclick = () => $('#file').click();
+$('#impUrlGo').onclick = importUrl;
+$('#impUrl').addEventListener('keydown', e => { if (e.key === 'Enter') importUrl(); });
+$('#impClose').onclick = () => $('#dImport').close();
+/* ---- Hoja de edición ---- */
+$('#sBack').onclick = closeSheet;
+$('#sUndo').onclick = undo;
+$('#sCfg').onclick = openCfg;
+$$('.tabs button').forEach(b => b.onclick = () => setTab(b.dataset.tab));
+$$('.zoom button').forEach(b => b.onclick = () => { const z = b.dataset.z; S.zoom = z === 'fit' ? 1 : clamp(S.zoom * (z === '+' ? 1.6 : 1 / 1.6), 1, 12); layoutStage(); });
+/* Medidas */
+['#fH', '#fW', '#fS', '#fB'].forEach(id => $(id).addEventListener('input', () => { $('#fPreset').value = ''; updateRectInfo(); }));
+$('#fPreset').onchange = e => { if (!e.target.value) return; const [h, w] = e.target.value.split(',').map(Number); readDims(); S.dims.h = h; S.dims.w = w; fillDims(); updateRectInfo(); };
+$('#fUnit').onchange = e => { readDims(); S.unit = e.target.value; fillDims(); updateRectInfo(); };
+$('#bAuto').onclick = autoQuad;
+$('#bRect').onclick = () => { if (!S.quad) autoQuad(); rectify(); };
+/* Limpieza */
+$('#tPaint').onclick = () => setTool('paint');
+$('#tRect').onclick = () => setTool('rect');
+$('#tPan').onclick = () => setTool('pan');
+$('#bClrMask').onclick = clearMask;
+$('#brush').oninput = e => { S.brush = +e.target.value; $('#brushV').textContent = S.brush; };
+$('#blendSel').onchange = e => { cfg.blend = e.target.value; saveCfg(); if (cfg.blend === 'poisson' && !(window.cv && cv.seamlessClone)) toast('seamlessClone no está en esta build de OpenCV.js: se usará la máscara gaussiana'); };
+$('#bExtra').onclick = () => { S.returnPatch = true; S.mode = 'patch'; closeSheet(); };
+$('#bPatchImp').onclick = () => openImport('patch');
+$('#bInpaint').onclick = inpaintFill;
+$('#bPatch').onclick = applyPatch;
+/* Secciones */
+$('#cGuides').onchange = drawOverlay;
+$('#bCompose').onclick = composeSections;
+$('#slotImp').onclick = () => { $('#dSlot').close(); openImport(S.slotKey); };
+$('#slotEdit').onclick = () => { $('#dSlot').close(); editSlot(S.slotKey); };
+$('#slotAuto').onclick = () => { if (S.slots[S.slotKey]) S.slots[S.slotKey].quad = null; $('#dSlot').close(); renderSlots(); toast('Modo automático para ' + SEC_NAME[S.slotKey]); };
+$('#slotClear').onclick = () => { S.slots[S.slotKey] = null; $('#dSlot').close(); renderSlots(); };
+$('#slotClose').onclick = () => $('#dSlot').close();
+$('#seDetect').onclick = () => { const q = detectQuad($('#secC')); if (q) { S.seQuad = q; drawOverlay(); updateSeInfo(); } else toast('No se detectaron bordes claros'); };
+$('#seFull').onclick = () => { S.seQuad = insetQuad($('#secC'), 0); drawOverlay(); updateSeInfo(); };
+$('#seRot').onclick = () => { const q = S.seQuad; S.seQuad = [q[3], q[0], q[1], q[2]]; drawOverlay(); toast('Orientación girada 90°'); };
+$('#seCancel').onclick = () => { exitSectionEdit(); renderSlots(); };
+$('#seOk').onclick = () => {
+  const key = S.secEdit; S.slots[key].quad = S.seQuad.map(p => [p[0] / S.seScale, p[1] / S.seScale]);
+  exitSectionEdit(); renderSlots(); toast('Esquinas de ' + SEC_NAME[key] + ' guardadas · pulsa «Componer»');
+};
+/* Recorte */
+$('#crDetect').onclick = () => cropPreset('detect');
+$('#crCover').onclick = () => cropPreset('cover');
+$('#crBleed').onclick = () => cropPreset('bleed');
+$('#crAll').onclick = () => cropPreset('all');
+$('#crApply').onclick = applyCrop;
+/* Exportación */
+$$('[data-fmt]').forEach(b => b.onclick = () => { cfg.fmt = b.dataset.fmt; saveCfg(); updateExpInfo(); });
+$('#jpgQ').onchange = e => { cfg.jpgQ = +e.target.value; saveCfg(); };
+$('#bDl').onclick = download;
+$('#bShare').onclick = share;
+/* Generales */
+$('#splGo').onclick = () => $('#splash').hidden = true;
+/* Instalable como app (PWA): registra el service worker si se sirve por HTTPS */
+if ('serviceWorker' in navigator && window.isSecureContext) navigator.serviceWorker.register('sw.js').catch(() => {});
+$('#camMsg').onclick = () => startCamera().then(ok => { if (ok) { setMode(S.mode); toast('Cámara lista'); } });
+addEventListener('resize', () => { sizeGhost(); if (!$('#sheet').hidden) layoutStage(); });
+addEventListener('beforeunload', e => { if (S.caps.length) { e.preventDefault(); e.returnValue = ''; } });
+
+/* ---- Arranque: cámara y motor en paralelo ---- */
+(async function init() {
+  $('#bDir').firstChild.textContent = DIR_ICON[cfg.dir];
+  setMode('manual'); renderStrip();
+  const camP = startCamera().then(ok => {
+    $('#splGo').hidden = false; $('#splGo').textContent = ok ? 'Empezar a capturar' : 'Continuar';
+    $('#splS').textContent = ok ? 'Puedes empezar a capturar mientras termina de cargar el motor.' : 'Cámara no disponible: podrás importar desde Galería o URL.';
+    return ok;
+  });
+  const ok = await loadOpenCV();
+  if (ok) {
+    S.cvReady = true; setCvProgress(1, 'Motor listo');
+    setTimeout(() => $('#cvPill').hidden = true, 1800);
+    if (!cv.AKAZE && cfg.detector === 'akaze') cfg.detector = 'orb';
+  } else {
+    $('#cvPill').textContent = 'Motor sin conexión'; $('#splS').textContent = 'No se pudo descargar OpenCV.js. Revisa la conexión y recarga.';
+    toast('No se pudo cargar OpenCV.js: revisa la conexión y recarga', 6000, true);
+  }
+  await camP;
+  $('#splash').hidden = true;
+})();
+</script>
+</body>
+</html>
