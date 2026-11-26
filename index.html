@@ -86,8 +86,19 @@ header{height:52px;flex:0 0 auto;display:flex;align-items:center;gap:8px;padding
   background-size:33.333% 33.333%;background-position:-1px -1px}
 #banner{position:absolute;left:10px;right:10px;top:10px;padding:8px 12px;border-radius:12px;background:rgba(14,14,16,.78);backdrop-filter:blur(6px);font-size:13px;text-align:center}
 #banner.patch{background:rgba(255,122,89,.92);color:#230b04;font-weight:600}
-#sweepInd{position:absolute;right:12px;bottom:12px;display:flex;align-items:center;gap:6px;padding:6px 10px;border-radius:999px;background:rgba(0,0,0,.6);font-size:12px}
-#sweepInd i{width:10px;height:10px;border-radius:50%;background:var(--bad);animation:pulse 1.2s infinite}
+/* Guía del barrido: centrada en reposo, abajo mientras graba para no tapar el encuadre */
+#sweepGuide{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);width:min(300px,84%);display:flex;flex-direction:column;align-items:center;gap:8px;
+  padding:16px 18px;border-radius:20px;background:rgba(14,14,16,.74);backdrop-filter:blur(6px);text-align:center;pointer-events:none}
+#sweepGuide.run{top:auto;bottom:14px;transform:translateX(-50%);padding:10px 14px;gap:6px}
+#sweepGuide .sgArrow{font-size:44px;line-height:1}
+#sweepGuide.run .sgArrow{font-size:30px;animation:nudge 1s ease-in-out infinite}
+@keyframes nudge{50%{transform:translate(var(--nx,0),var(--ny,10px))}}
+#sweepGuide .sgText{font-size:15px;font-weight:700}
+#sweepGuide .sgSub{font-size:12.5px;color:#cfcbd6}
+#sweepGuide .sgBar{width:100%;height:8px;border-radius:9px;background:rgba(255,255,255,.18);overflow:hidden}
+#sweepGuide .sgBar i{display:block;height:100%;width:0;background:var(--acc)}
+#sweepGuide .sgBar i.go{animation:fillbar var(--dur,1.2s) linear forwards}
+@keyframes fillbar{to{width:100%}}
 @keyframes pulse{50%{opacity:.25}}
 #camMsg{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;text-align:center;padding:24px;color:var(--mut);font-size:14px}
 #flash{position:absolute;inset:0;background:#fff;opacity:0;pointer-events:none;transition:opacity .25s}
@@ -138,19 +149,22 @@ header{height:52px;flex:0 0 auto;display:flex;align-items:center;gap:8px;padding
 .sbar{height:52px;display:flex;align-items:center;gap:8px;padding:0 10px;flex:0 0 auto}
 .sbar b{flex:1;text-align:center;font-size:15.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .sbar button{height:38px;min-width:44px;padding:0 12px;border-radius:12px;border:1px solid var(--line);background:var(--panel);font-weight:600}
-#stageWrap{position:relative;flex:1 1 auto;min-height:0;overflow:auto;margin:0 8px;border-radius:14px;
+#stageWrap{position:relative;flex:1 1 auto;min-height:0;overflow:hidden;margin:0 8px;padding:24px;border-radius:14px;
   background:repeating-conic-gradient(#1b1b20 0 25%,#141418 0 50%) 0 0/20px 20px;display:flex}
 #stage{position:relative;margin:auto;flex:0 0 auto}
 #stage canvas{position:absolute;left:0;top:0;display:block}
 #maskV{opacity:.5;pointer-events:none}
 #ov{touch-action:none}
-.zoom{position:absolute;right:16px;top:calc(var(--sat) + 62px);display:flex;gap:6px;z-index:2}
-.zoom button{height:36px;min-width:40px;border-radius:11px;border:1px solid var(--line);background:rgba(24,24,28,.9);font-weight:700}
+/* Barra de zoom bajo la imagen: ya no tapa las esquinas */
+.zbar{flex:0 0 auto;display:flex;align-items:center;gap:6px;padding:8px 12px 0}
+.zbar button{height:38px;min-width:44px;padding:0 12px;border-radius:11px;border:1px solid var(--line);background:var(--panel);font-weight:700;font-size:15px}
+.zbar span{flex:1;font-size:11px;color:var(--mut);line-height:1.25}
 #panel{flex:0 0 auto;padding:10px 12px 0}
 .pane{display:flex;flex-direction:column;gap:8px}
 .row2s{display:grid;grid-template-columns:1.6fr 1fr;gap:6px}
 .fields{display:grid;grid-template-columns:repeat(4,1fr);gap:6px}
-.fields label,.row2s label{display:flex;flex-direction:column;gap:3px;font-size:10.5px;color:var(--mut);font-weight:600}
+.fields label,.row2s label{display:flex;flex-direction:column;gap:3px;font-size:10.5px;color:var(--mut);font-weight:600;white-space:nowrap;min-width:0}
+.fields label{overflow:hidden;text-overflow:ellipsis}
 .fields input,.row2s select,.pane select{width:100%;height:42px;border-radius:11px;border:1px solid var(--line);background:var(--panel);color:var(--txt);padding:0 8px;font-size:14.5px}
 .info{font-size:12px;color:var(--mut);min-height:16px;line-height:1.4}
 .info b{color:var(--txt)}
@@ -232,7 +246,7 @@ dialog h3{margin:0 0 12px;font-size:18px}
     <canvas id="ghost"></canvas>
     <div id="grid"></div>
     <div id="banner"></div>
-    <div id="sweepInd" hidden><i></i><span>Barrido activo</span></div>
+    <div id="sweepGuide" hidden><div class="sgArrow">⬇️</div><div class="sgText"></div><div class="sgSub"></div><div class="sgBar" hidden><i></i></div></div>
     <div id="resLbl" hidden></div>
     <div id="camMsg" hidden></div>
     <div id="flash"></div>
@@ -262,10 +276,11 @@ dialog h3{margin:0 0 12px;font-size:18px}
     <button id="sUndo" disabled title="Deshacer">↶</button>
     <button id="sCfg" title="Ajustes">⚙️</button>
   </div>
-  <div class="zoom"><button data-z="-">−</button><button data-z="fit">⤢</button><button data-z="+">+</button></div>
   <div id="stageWrap"><div id="stage">
     <canvas id="resC"></canvas><canvas id="secC" hidden></canvas><canvas id="maskV"></canvas><canvas id="ov"></canvas>
   </div></div>
+  <div class="zbar"><button data-z="-" aria-label="Alejar">−</button><button data-z="fit">Ver todo</button><button data-z="+" aria-label="Acercar">+</button>
+    <span>Pellizca con dos dedos para hacer zoom · arrastra con un dedo para moverte</span></div>
 
   <div id="panel">
     <!-- Medidas + enderezado -->
@@ -287,10 +302,10 @@ dialog h3{margin:0 0 12px;font-size:18px}
         <label>Unidad<select id="fUnit"><option value="cm">cm</option><option value="mm">mm</option></select></label>
       </div>
       <div class="fields">
-        <label>Alto (<span class="u">cm</span>)<input id="fH" type="number" step="0.1" min="1" inputmode="decimal"></label>
-        <label>Ancho tapa (<span class="u">cm</span>)<input id="fW" type="number" step="0.1" min="1" inputmode="decimal"></label>
-        <label>Lomo (<span class="u">cm</span>)<input id="fS" type="number" step="0.05" min="0" inputmode="decimal"></label>
-        <label>Sangrado (<span class="u">cm</span>)<input id="fB" type="number" step="0.05" min="0" inputmode="decimal"></label>
+        <label><span>Alto · <span class="u">cm</span></span><input id="fH" type="number" step="0.1" min="1" inputmode="decimal"></label>
+        <label><span>Ancho tapa · <span class="u">cm</span></span><input id="fW" type="number" step="0.1" min="1" inputmode="decimal"></label>
+        <label><span>Lomo · <span class="u">cm</span></span><input id="fS" type="number" step="0.05" min="0" inputmode="decimal"></label>
+        <label><span>Sangrado · <span class="u">cm</span></span><input id="fB" type="number" step="0.05" min="0" inputmode="decimal"></label>
       </div>
       <div class="info" id="rectInfo"></div>
       <div class="btns"><button id="bAuto">🔍 Detectar bordes</button><button id="bRect" class="primary">📐 Enderezar · 300 DPI</button></div>
@@ -686,24 +701,44 @@ async function shoot(fromSweep) {
   doFlash(); vibrate(18);
   await addCapture(blob, 'cam', S.mode === 'patch' ? 'patch' : 'scan');
 }
-/* ---- Barrido guiado: auto-captura cada N s, saltando fotogramas borrosos ---- */
-function startSweep() {
-  stopSweep(); S.sharp = []; S.skips = 0;
-  S.sweep = setInterval(sweepTick, cfg.interval * 1000);
-  $('#sweepInd').hidden = false; $('#shutter').classList.add('rec');
-  toast('Barrido: desliza el móvil despacio. Toca de nuevo para parar');
+/* ---- Barrido guiado (simplificado) ----
+   1. Encuadra el principio de la cubierta.  2. Pulsa ● una vez.
+   3. Desliza el móvil despacio: hace una foto cada N s (barra de progreso).
+   4. Pulsa ■ al llegar al final. Los fotogramas movidos se descartan solos. */
+const DIR_WORD = { down: 'hacia abajo', up: 'hacia arriba', right: 'hacia la derecha', left: 'hacia la izquierda' };
+const DIR_NUDGE = { down: [0, 10], up: [0, -10], right: [10, 0], left: [-10, 0] };
+function updateSweepGuide() {
+  const g = $('#sweepGuide'); g.hidden = S.mode !== 'sweep' || !S.stream;
+  if (g.hidden) return;
+  const run = !!S.sweep, n = S.sweepCount || 0, [nx, ny] = DIR_NUDGE[cfg.dir];
+  g.classList.toggle('run', run); g.style.setProperty('--nx', nx + 'px'); g.style.setProperty('--ny', ny + 'px');
+  g.querySelector('.sgArrow').textContent = DIR_ICON[cfg.dir];
+  g.querySelector('.sgText').textContent = run ? 'Desliza despacio ' + DIR_WORD[cfg.dir] : 'Encuadra el principio de la cubierta';
+  g.querySelector('.sgSub').textContent = run
+    ? (n === 1 ? '1 foto' : n + ' fotos') + ' · pulsa ■ al llegar al final'
+    : 'Pulsa ● y desliza el móvil ' + DIR_WORD[cfg.dir] + '. Hace una foto cada ' + fmtNum(cfg.interval) + ' s.';
+  g.querySelector('.sgBar').hidden = !run;
 }
-function stopSweep() {
+function restartSweepBar() { const i = $('#sweepGuide .sgBar i'); i.classList.remove('go'); void i.offsetWidth; i.style.setProperty('--dur', cfg.interval + 's'); i.classList.add('go'); }
+function startSweep() {
+  stopSweep(true); S.sharp = []; S.skips = 0; S.sweepCount = 0;
+  S.sweep = setInterval(sweepTick, cfg.interval * 1000);
+  $('#shutter').classList.add('rec'); updateSweepGuide(); restartSweepBar(); vibrate(30);
+}
+function stopSweep(silent) {
+  const was = !!S.sweep;
   if (S.sweep) clearInterval(S.sweep); S.sweep = null;
-  $('#sweepInd').hidden = true; $('#shutter').classList.remove('rec');
+  $('#shutter').classList.remove('rec'); updateSweepGuide();
+  if (was && !silent && S.sweepCount) toast('Barrido terminado: ' + S.sweepCount + ' fotos. Pulsa «Unir» o haz otra pasada', 3500);
 }
 async function sweepTick() {
   if (S.shooting) return;
+  restartSweepBar();
   const sc = sharpness(); S.sharp.push(sc); if (S.sharp.length > 8) S.sharp.shift();
   const med = [...S.sharp].sort((a, b) => a - b)[S.sharp.length >> 1];
-  if (S.sharp.length > 3 && sc < med * 0.55 && S.skips < 2) { S.skips++; return; }
+  if (S.sharp.length > 3 && sc < med * 0.55 && S.skips < 2) { S.skips++; return; } // foto movida: se repite en el siguiente ciclo
   S.skips = 0; S.shooting = true;
-  try { await shoot(true); } finally { S.shooting = false; }
+  try { await shoot(true); S.sweepCount++; updateSweepGuide(); } finally { S.shooting = false; }
 }
 
 /** Añade una imagen al gestor. role: 'scan' (unir) | 'patch'. section: back|spine|front|null. */
@@ -779,7 +814,7 @@ const DIRS = ['down', 'up', 'right', 'left'], DIR_ICON = { down: '⬇️', up: '
 /* ---- Modos: Manual · Barrido guiado · Pasada extra ---- */
 const BANNERS = {
   manual: 'Contraportada + Lomo + Portada · de arriba a abajo, ~30% de solape entre fotos',
-  sweep: 'Barrido guiado: pulsa el disparador y desliza el móvil despacio (auto-captura)',
+  sweep: 'Modo barrido · fotos automáticas mientras deslizas el móvil',
   patch: 'Pasada extra: captura la zona sin etiqueta ni reflejo, con contexto alrededor',
 };
 function setMode(m) {
@@ -792,7 +827,7 @@ function setMode(m) {
   const st = $('#bStitch');
   if (m === 'patch' && S.returnPatch) { st.className = 'side patch'; st.innerHTML = 'Usar ✓<small>volver a limpiar</small>'; }
   else { st.className = 'side primary'; st.innerHTML = 'Unir<small>generar cubierta</small>'; }
-  drawGhost();
+  drawGhost(); updateSweepGuide();
 }
 
 /* =========================================================================
@@ -1027,25 +1062,34 @@ function setTool(t) {
   $('#tPaint').classList.toggle('on', t === 'paint'); $('#tRect').classList.toggle('on', t === 'rect'); $('#tPan').classList.toggle('on', t === 'pan');
   updateOvMode();
 }
-/** La capa de interacción solo captura gestos cuando hay algo que arrastrar o pintar (si no, deja hacer scroll). */
-function updateOvMode() {
-  const active = S.view === 'section' || (S.tab === 'rect' && !!S.quad) || (S.tab === 'crop' && !!S.crop) ||
-    (S.tab === 'clean' && (S.tool === 'paint' || S.tool === 'rect'));
-  $('#ov').style.pointerEvents = active ? 'auto' : 'none';
+/** La capa de interacción gestiona todos los gestos (asas, pincel, desplazamiento y pellizco). */
+function updateOvMode() { $('#ov').style.pointerEvents = 'auto'; }
+/** Zoom manteniendo fijo el punto de la imagen que está bajo (cx, cy). */
+function zoomAt(z, cx, cy) {
+  const wrap = $('#stageWrap'), st = $('#stage'); z = clamp(z, 1, 12);
+  if (Math.abs(z - S.zoom) < 1e-3) return;
+  const r = st.getBoundingClientRect(), sc = S.fit * S.zoom, ix = (cx - r.left) / sc, iy = (cy - r.top) / sc;
+  S.zoom = z; layoutStage();
+  const r2 = st.getBoundingClientRect(), sc2 = S.fit * S.zoom;
+  wrap.scrollLeft += r2.left + ix * sc2 - cx; wrap.scrollTop += r2.top + iy * sc2 - cy;
 }
 function layoutStage() {
   const A = activeCanvas(); if (!A.width || A.width < 2) return;
-  const wrap = $('#stageWrap'); const fit = Math.min((wrap.clientWidth - 8) / A.width, (wrap.clientHeight - 8) / A.height);
+  const wrap = $('#stageWrap'); const fit = Math.min((wrap.clientWidth - 48) / A.width, (wrap.clientHeight - 48) / A.height); // 24 px de margen: las esquinas siempre se alcanzan
   S.fit = fit; const sc = fit * S.zoom;
   const cw = Math.max(1, Math.round(A.width * sc)), ch = Math.max(1, Math.round(A.height * sc));
   const st = $('#stage'); st.style.width = cw + 'px'; st.style.height = ch + 'px';
-  for (const id of ['resC', 'secC', 'maskV', 'ov']) { const c = $('#' + id); c.style.width = cw + 'px'; c.style.height = ch + 'px'; }
-  const k = Math.min(devicePixelRatio || 1, 4096 / Math.max(cw, ch));
-  for (const id of ['maskV', 'ov']) { const c = $('#' + id); c.width = Math.round(cw * k); c.height = Math.round(ch * k); }
-  S.ovK = $('#ov').width / A.width;
+  for (const id of ['resC', 'secC', 'maskV']) { const c = $('#' + id); c.style.width = cw + 'px'; c.style.height = ch + 'px'; }
+  const ov = $('#ov'), ow = cw + 2 * OVM, oh = ch + 2 * OVM;
+  ov.style.left = ov.style.top = -OVM + 'px'; ov.style.width = ow + 'px'; ov.style.height = oh + 'px';
+  const k = Math.min(devicePixelRatio || 1, 4096 / Math.max(ow, oh));
+  ov.width = Math.round(ow * k); ov.height = Math.round(oh * k);
+  const mv = $('#maskV'); mv.width = Math.round(cw * k); mv.height = Math.round(ch * k);
+  S.ovK = cw * k / A.width; S.ovOff = OVM * k;
   redrawMaskView(); drawOverlay();
 }
 const scrPx = () => 1 / (S.fit * S.zoom); // píxeles de imagen por píxel CSS
+const OVM = 24; // margen (px CSS) de la capa de interacción alrededor de la imagen: los puntos nunca se cortan
 
 /** Rectángulos de las tres zonas en el lienzo enderezado (respeta desplazamientos por recorte). */
 function secRects(P = S.px) {
@@ -1059,13 +1103,15 @@ function secRects(P = S.px) {
 const curQuad = () => S.view === 'section' ? S.seQuad : (S.tab === 'rect' ? S.quad : null);
 
 function drawOverlay() {
-  const ov = $('#ov'), x = ov.getContext('2d'), k = S.ovK; x.clearRect(0, 0, ov.width, ov.height);
+  const ov = $('#ov'), x = ov.getContext('2d'), k = S.ovK, o = S.ovOff || 0;
+  x.setTransform(1, 0, 0, 1, 0, 0); x.clearRect(0, 0, ov.width, ov.height);
+  x.translate(o, o); // origen = esquina superior izquierda de la imagen
   const css = (ov.width / (parseFloat(ov.style.width) || ov.width)) || 1; // px de backing por px CSS
   const q0 = curQuad();
   /* --- Cuadrilátero de 4 esquinas (enderezado o sección) --- */
   if (q0) {
     const q = q0.map(p => [p[0] * k, p[1] * k]);
-    x.fillStyle = 'rgba(0,0,0,.38)'; x.beginPath(); x.rect(0, 0, ov.width, ov.height); x.moveTo(q[0][0], q[0][1]); for (let i = 3; i >= 0; i--) x.lineTo(q[i][0], q[i][1]); x.closePath(); x.fill('evenodd');
+    x.fillStyle = 'rgba(0,0,0,.38)'; x.beginPath(); x.rect(-o, -o, ov.width, ov.height); x.moveTo(q[0][0], q[0][1]); for (let i = 3; i >= 0; i--) x.lineTo(q[i][0], q[i][1]); x.closePath(); x.fill('evenodd');
     x.strokeStyle = '#ffb547'; x.lineWidth = 2.5 * css; x.beginPath(); q.forEach((p, i) => i ? x.lineTo(p[0], p[1]) : x.moveTo(p[0], p[1])); x.closePath(); x.stroke();
     // borde superior resaltado (indica la orientación "arriba")
     x.strokeStyle = '#3ddc97'; x.lineWidth = 4 * css; x.beginPath(); x.moveTo(q[0][0], q[0][1]); x.lineTo(q[1][0], q[1][1]); x.stroke();
@@ -1080,7 +1126,7 @@ function drawOverlay() {
   /* --- Rectángulo de recorte --- */
   if (S.view === 'result' && S.tab === 'crop' && S.crop) {
     const c = S.crop, x0 = c.x0 * k, y0 = c.y0 * k, x1 = c.x1 * k, y1 = c.y1 * k;
-    x.fillStyle = 'rgba(0,0,0,.5)'; x.beginPath(); x.rect(0, 0, ov.width, ov.height); x.rect(x0, y0, x1 - x0, y1 - y0); x.fill('evenodd');
+    x.fillStyle = 'rgba(0,0,0,.5)'; x.beginPath(); x.rect(-o, -o, ov.width, ov.height); x.rect(x0, y0, x1 - x0, y1 - y0); x.fill('evenodd');
     x.strokeStyle = '#fff'; x.lineWidth = 2 * css; x.strokeRect(x0, y0, x1 - x0, y1 - y0);
     x.strokeStyle = 'rgba(255,255,255,.35)'; x.lineWidth = 1 * css; x.beginPath();
     for (const f of [1 / 3, 2 / 3]) { x.moveTo(x0 + (x1 - x0) * f, y0); x.lineTo(x0 + (x1 - x0) * f, y1); x.moveTo(x0, y0 + (y1 - y0) * f); x.lineTo(x1, y0 + (y1 - y0) * f); }
@@ -1109,7 +1155,7 @@ function drawOverlay() {
 /* ---- Gestos sobre la capa de interacción ---- */
 function evtToImg(e) {
   const ov = $('#ov'), r = ov.getBoundingClientRect(), A = activeCanvas();
-  return [(e.clientX - r.left) * A.width / r.width, (e.clientY - r.top) * A.height / r.height];
+  return [(e.clientX - r.left - OVM) * A.width / (r.width - 2 * OVM), (e.clientY - r.top - OVM) * A.height / (r.height - 2 * OVM)];
 }
 function ensureMask() {
   const R = $('#resC');
@@ -1142,43 +1188,72 @@ function normCrop() {
   const y0 = clamp(Math.min(c.y0, c.y1), 0, R.height), y1 = clamp(Math.max(c.y0, c.y1), 0, R.height);
   S.crop = { x0, y0, x1, y1 };
 }
+/* Gestos en el visor:
+   · 1 dedo sobre un punto/esquina → moverlo
+   · 1 dedo con Pincel/Rectángulo → marcar la etiqueta
+   · 1 dedo en cualquier otro sitio (o con ✋ Mover) → desplazar la imagen
+   · 2 dedos → pellizcar para zoom y desplazar */
 (function bindOverlay() {
-  const ov = $('#ov');
+  const ov = $('#ov'), wrap = $('#stageWrap'), ptrs = new Map();
+  let act = null, pinch = null;
+  const two = () => { const a = [...ptrs.values()]; return [(a[0].x + a[1].x) / 2, (a[0].y + a[1].y) / 2, Math.hypot(a[0].x - a[1].x, a[0].y - a[1].y)]; };
+  function cancelAct() {
+    if (S.drag >= 0) S.drag = -1;
+    if (S.cdrag) { S.cdrag = null; normCrop(); updateCropInfo(); }
+    S.rectPrev = null; S.painting = false; act = null; drawOverlay();
+  }
   ov.addEventListener('pointerdown', e => {
+    try { ov.setPointerCapture(e.pointerId); } catch (_) {}
+    ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (ptrs.size === 2) { cancelAct(); const [mx, my, d] = two(); pinch = { d0: Math.max(d, 1), z0: S.zoom, mx, my }; return; }
+    if (ptrs.size > 2) return;
     const p = evtToImg(e), tol = 34 * scrPx(), q = curQuad();
     if (q) {
       let best = -1, bd = Infinity;
       q.forEach((h, i) => { const d = Math.hypot(h[0] - p[0], h[1] - p[1]); if (d < bd) { bd = d; best = i; } });
-      if (bd <= tol * 1.6) { S.drag = best; ov.setPointerCapture(e.pointerId); drawOverlay(); }
-    } else if (S.tab === 'crop' && S.crop) {
+      if (bd <= tol * 1.6) { S.drag = best; act = 'quad'; drawOverlay(); return; }
+    } else if (S.tab === 'crop' && S.crop && S.view === 'result') {
       const c = S.crop, corners = [[c.x0, c.y0], [c.x1, c.y0], [c.x1, c.y1], [c.x0, c.y1]];
       const i = corners.findIndex(h => Math.hypot(h[0] - p[0], h[1] - p[1]) <= tol * 1.4);
-      if (i >= 0) S.cdrag = { type: 'corner', i };
-      else if (p[0] > c.x0 && p[0] < c.x1 && p[1] > c.y0 && p[1] < c.y1) S.cdrag = { type: 'move', dx: p[0] - c.x0, dy: p[1] - c.y0, w: c.x1 - c.x0, h: c.y1 - c.y0 };
-      if (S.cdrag) ov.setPointerCapture(e.pointerId);
-    } else if (S.tab === 'clean' && S.tool === 'paint') {
-      S.painting = true; S.lastP = p; paintSeg(p, p); ov.setPointerCapture(e.pointerId);
-    } else if (S.tab === 'clean' && S.tool === 'rect') {
-      S.rectPrev = [p, p]; ov.setPointerCapture(e.pointerId);
+      if (i >= 0) { S.cdrag = { type: 'corner', i }; act = 'crop'; return; }
+      if (p[0] > c.x0 && p[0] < c.x1 && p[1] > c.y0 && p[1] < c.y1) { S.cdrag = { type: 'move', dx: p[0] - c.x0, dy: p[1] - c.y0, w: c.x1 - c.x0, h: c.y1 - c.y0 }; act = 'crop'; return; }
+    } else if (S.tab === 'clean' && S.tool === 'paint' && S.view === 'result') {
+      S.painting = true; S.lastP = p; paintSeg(p, p); act = 'paint'; return;
+    } else if (S.tab === 'clean' && S.tool === 'rect' && S.view === 'result') {
+      S.rectPrev = [p, p]; act = 'rect'; return;
     }
+    act = 'pan';
   });
   ov.addEventListener('pointermove', e => {
+    const prev = ptrs.get(e.pointerId); if (!prev) return;
+    const dx = e.clientX - prev.x, dy = e.clientY - prev.y;
+    ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (pinch) {
+      if (ptrs.size < 2) return;
+      const [mx, my, d] = two();
+      zoomAt(pinch.z0 * d / pinch.d0, pinch.mx, pinch.my);
+      wrap.scrollLeft -= mx - pinch.mx; wrap.scrollTop -= my - pinch.my; pinch.mx = mx; pinch.my = my;
+      return;
+    }
+    if (act === 'pan') { wrap.scrollLeft -= dx; wrap.scrollTop -= dy; return; }
     const A = activeCanvas(), p = evtToImg(e), px = clamp(p[0], 0, A.width), py = clamp(p[1], 0, A.height);
-    if (S.drag >= 0) { curQuad()[S.drag] = [px, py]; drawOverlay(); if (S.view === 'result') updateRectInfo(); else updateSeInfo(); }
-    else if (S.cdrag) {
+    if (act === 'quad' && S.drag >= 0) { curQuad()[S.drag] = [px, py]; drawOverlay(); if (S.view === 'result') updateRectInfo(); else updateSeInfo(); }
+    else if (act === 'crop' && S.cdrag) {
       const c = S.crop, d = S.cdrag;
       if (d.type === 'move') { const nx = clamp(p[0] - d.dx, 0, A.width - d.w), ny = clamp(p[1] - d.dy, 0, A.height - d.h); S.crop = { x0: nx, y0: ny, x1: nx + d.w, y1: ny + d.h }; }
       else { if (d.i === 0 || d.i === 3) c.x0 = px; else c.x1 = px; if (d.i < 2) c.y0 = py; else c.y1 = py; }
       drawOverlay(); updateCropInfo();
     }
-    else if (S.painting) { paintSeg(S.lastP, p); S.lastP = p; }
-    else if (S.rectPrev) { S.rectPrev[1] = [px, py]; drawOverlay(); }
+    else if (act === 'paint' && S.painting) { paintSeg(S.lastP, p); S.lastP = p; }
+    else if (act === 'rect' && S.rectPrev) { S.rectPrev[1] = [px, py]; drawOverlay(); }
   });
-  const end = () => {
+  const end = e => {
+    ptrs.delete(e.pointerId);
+    if (pinch) { if (ptrs.size < 2) pinch = null; act = null; return; }
     if (S.drag >= 0) { S.drag = -1; drawOverlay(); }
     if (S.cdrag) { S.cdrag = null; normCrop(); drawOverlay(); updateCropInfo(); }
     if (S.rectPrev) { paintRect(S.rectPrev[0], S.rectPrev[1]); S.rectPrev = null; drawOverlay(); }
-    S.painting = false;
+    S.painting = false; act = null;
   };
   ov.addEventListener('pointerup', end); ov.addEventListener('pointercancel', end);
 })();
@@ -1796,15 +1871,18 @@ $('#cfgClose').onclick = () => {
 };
 
 /* ---- Cámara ---- */
-$('#shutter').onclick = () => { if (S.mode === 'sweep') { S.sweep ? stopSweep() : startSweep(); return; } shoot(false); };
+$('#shutter').onclick = () => {
+  if (S.mode === 'sweep' && S.stream) { S.sweep ? stopSweep() : startSweep(); return; }
+  shoot(false);
+};
 $('#bMode').onclick = () => setMode(S.mode === 'manual' ? 'sweep' : 'manual');
-$('#modeChip').onclick = () => setMode(S.mode === 'manual' ? 'sweep' : S.mode === 'sweep' ? 'patch' : 'manual');
+$('#modeChip').onclick = () => setMode(S.mode === 'manual' ? 'sweep' : 'manual'); // la pasada extra se abre desde Editar › Limpiar
 $('#bTorch').onclick = () => setTorch(!S.torch);
 $('#bLock').onclick = toggleLock;
 $('#bImport').onclick = () => openImport(S.mode === 'patch' ? 'patch' : 'scan');
 $('#bDir').onclick = () => {
   cfg.dir = DIRS[(DIRS.indexOf(cfg.dir) + 1) % DIRS.length]; saveCfg();
-  $('#bDir').firstChild.textContent = DIR_ICON[cfg.dir]; drawGhost();
+  $('#bDir').firstChild.textContent = DIR_ICON[cfg.dir]; drawGhost(); updateSweepGuide();
   toast({ down: 'Barrido de arriba a abajo', up: 'Barrido de abajo a arriba', right: 'Barrido de izquierda a derecha', left: 'Barrido de derecha a izquierda' }[cfg.dir]);
 };
 $('#bRes').onclick = () => openSheet();
@@ -1822,7 +1900,11 @@ $('#sBack').onclick = closeSheet;
 $('#sUndo').onclick = undo;
 $('#sCfg').onclick = openCfg;
 $$('.tabs button').forEach(b => b.onclick = () => setTab(b.dataset.tab));
-$$('.zoom button').forEach(b => b.onclick = () => { const z = b.dataset.z; S.zoom = z === 'fit' ? 1 : clamp(S.zoom * (z === '+' ? 1.6 : 1 / 1.6), 1, 12); layoutStage(); });
+$$('.zbar button').forEach(b => b.onclick = () => {
+  const z = b.dataset.z, r = $('#stageWrap').getBoundingClientRect();
+  if (z === 'fit') { S.zoom = 1; layoutStage(); return; }
+  zoomAt(S.zoom * (z === '+' ? 1.6 : 1 / 1.6), r.left + r.width / 2, r.top + r.height / 2);
+});
 /* Medidas */
 ['#fH', '#fW', '#fS', '#fB'].forEach(id => $(id).addEventListener('input', () => { $('#fPreset').value = ''; updateRectInfo(); }));
 $('#fPreset').onchange = e => { if (!e.target.value) return; const [h, w] = e.target.value.split(',').map(Number); readDims(); S.dims.h = h; S.dims.w = w; fillDims(); updateRectInfo(); };
